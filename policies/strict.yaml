@@ -1,0 +1,13 @@
+rules:
+  - id: size
+    field: size
+    op: max
+    value: 10737418240
+    severity: error
+stages:
+  release:
+    - id: release_formats
+      field: format
+      op: in
+      value: [safetensors, json, yaml, csv, jsonl, parquet, txt, toml, lock, zip, tar]
+      severity: error

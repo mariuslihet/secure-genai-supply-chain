@@ -1,0 +1,176 @@
+# secure-genai-supply-chain
+
+A local Python toolkit for AI artifact inventories, streamed SHA-256 and BLAKE3 digests, signed AIBOMs, static security inspection, policy gates, SQLite history, and a loopback dashboard. Runtime code uses local files and loopback HTTP. Dashboard assets are bundled and use system fonts.
+
+## Setup and local development
+
+Use Python 3.12+, Node.js for dashboard tests, and Git for hook integration. Run the commands from the project directory. All example paths are relative to that directory and can be replaced with your own locations.
+
+Create a virtual environment.
+
+```sh
+python -m venv .venv
+```
+
+Activate it in your shell. In PowerShell use the following command.
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+On Linux or macOS use the following command.
+
+```sh
+. .venv/bin/activate
+```
+
+With the environment activated, install the pinned dependencies and run the tests.
+
+```sh
+python -m pip install -r requirements.lock
+python -m pytest -q
+node --test tests/dashboard.test.mjs
+```
+
+Launch the temporary demo dashboard.
+
+```sh
+python scripts/demo.py
+```
+
+The PowerShell helper also combines setup, tests, and the demo.
+
+```powershell
+# Automated tests
+.\run.ps1 -Test
+
+# Tests, fresh temporary model/dataset artifacts, signed tamper demonstration,
+# and the dashboard at http://127.0.0.1:8765
+.\run.ps1 -Demo
+```
+
+The demo generates actual safetensors weights and an adapter, JSONL and Parquet datasets, configuration, and provenance. Each invocation creates a unique temporary workspace. Its four recorded runs cover discovery, successful release verification, a deliberately modified learning rate, and successful verification after restoration. Stop the server with Ctrl+C to remove that temporary workspace.
+
+The PowerShell setup command is `.\run.ps1 -Setup`. Setup downloads the versions in `requirements.lock`. Dashboard logic tests use Node.js and its built-in test runner. Once dependencies are installed, scans, tests, the demo, and the dashboard operate offline. An offline installation can use a previously prepared wheel directory with `python -m pip install --no-index --find-links <wheel-directory> -r requirements.lock`. `python -m pip install -e .` additionally installs the `sgsc` executable. The examples below use `python -m sgsc` with the virtual environment activated.
+
+## Scan and sign your files
+
+Keep state, baseline manifests, signatures, and attestations outside the artifact directory. The tool rejects state inside the scan root to prevent recursive state ingestion. The `.git` directory is excluded. Every other regular file is inventoried, including hidden files. Symlinks and Windows junctions are recorded as blocking findings and are never followed during inventory.
+
+Use `./artifacts` for your artifact directory and `./state` for verification state, or substitute your preferred paths. These directories must remain separate.
+
+```sh
+python -m sgsc --state ./state scan ./artifacts --export ./state/baseline.json --deterministic
+python -m sgsc --state ./state keygen
+# Use the returned private_key path in the following command.
+python -m sgsc --state ./state sign ./state/baseline.json --key "<private-key-path>" --out ./state/baseline.sig.json
+python -m sgsc --state ./state --output-format table gate ./artifacts --stage release --manifest ./state/baseline.json --signature ./state/baseline.sig.json
+python -m sgsc --state ./state serve --root ./artifacts --manifest ./state/baseline.json --signature ./state/baseline.sig.json
+```
+
+Exit status `0` means the operation succeeded and its gate passed. Status `1` means a recorded gate or integrity check blocked. Status `2` means invalid input or an operational error. Scan commands persist blocked outcomes as well as passed outcomes. `--output-format json` is the default. Global options precede the subcommand. Run `python -m sgsc --help` for command discovery.
+
+Use `verify` for explicit signed verification. Both `--manifest` and `--signature` are required. `gate` can evaluate an unsigned ingest/train inventory. Package and release stages always require a trusted signed baseline. Release checks reject added and missing files, raw-byte changes, and provenance changes. JSON/YAML signing canonicalizes the manifest representation. Model configuration files retain exact signed byte integrity, and their diagnostics independently show whether parsed values changed. Reformatting a config therefore reports a byte change with unchanged semantic fields.
+
+## Provenance and lineage
+
+Place `.aibom.json` in the artifact root. Set global defaults and path-specific overrides. The file itself is inventoried and signed. Actual licenses and source references must be supplied by the artifact owner.
+
+```json
+{
+  "defaults": {
+    "license": "Apache-2.0",
+    "source": "local:training-run-2026-11-29",
+    "build": {"tool": "my-training-pipeline", "revision": "record-the-real-revision"}
+  },
+  "artifacts": {
+    "adapter.safetensors": {
+      "parents": ["replace-with-the-real-64-character-base-sha256"]
+    }
+  }
+}
+```
+
+Parent references must be lowercase SHA-256 digests. Cycles and self-reference fail inventory construction. External ancestors can be referenced by digest. `lineage --digest <sha256>` walks recorded ancestors across runs. Artifact IDs use `sha256:<digest>`, and each scan/verification has a distinct UUID.
+
+## Policies and exceptions
+
+Policies accept JSON or YAML. `policies/strict.yaml` is a runnable example. Global `rules` apply at every stage. Rules under `stages.ingest`, `stages.train`, `stages.package`, and `stages.release` apply to that stage. Custom rules support `max`, `min`, `equals`, `in`, `present`, and `no_finding` operations over dotted artifact fields. Use `severity: warning` for advisory findings. A custom rule with an existing ID replaces that rule, except protected integrity rules.
+
+```yaml
+rules:
+  - id: artifact_size
+    field: size
+    op: max
+    value: 1073741824
+    severity: error
+stages:
+  train:
+    - id: training_formats
+      field: format
+      op: in
+      value: [json, jsonl, csv, parquet, safetensors]
+      severity: error
+```
+
+Every evaluated artifact/rule pair records input, severity, outcome, reason, and any waiver ID. Rule failures block on `error` severity. Built-in rules cover static findings, file size, and provenance completeness. Empty inventories block.
+
+```sh
+python -m sgsc --state ./state waive --digest "<artifact-sha256>" --rule executable --approver "<reviewer>" --justification "<review-reason>" --expires "<future-ISO-8601-timestamp>"
+```
+
+Waivers bind an exact digest and rule ID. Every evaluation checks expiry against the current UTC time. Signature, baseline, inventory, path escape, symlink, archive escape, and audit checks cannot be waived. The dashboard displays both active and expired waivers and supports recording justified exceptions.
+
+## Keys, attestations, and promotion
+
+`keygen --algorithm ed25519` is the default. `keygen --algorithm rsa` generates a 3072-bit RSA key using PSS/SHA-256 signatures. Private keys are owner-only on POSIX. On Windows the application removes inherited ACLs and verifies that only the current user, SYSTEM, and Administrators can access the file. Existing private keys undergo the same permission checks before signing. Generated keys are unencrypted local PKCS#8 PEM files protected by these filesystem permissions.
+
+`trust <public.pem> --expires <timestamp>` imports a trusted public key. `revoke <fingerprint>` permanently revokes it. `rotate <fingerprint>` creates a fresh key and revokes the old key. Revoked keys cannot be re-trusted. Both expiry and revocation are enforced during signature verification.
+
+Add `--attestation <path> --key <private-key>` to a scan or gate to export a signed record containing timestamps, verification key, policy/manifest digests, artifact hashes, status, and rule traces. Use `verify-signature <payload> <bundle>` to verify detached payloads. An attestation stores its payload and signature in separate members of one JSON envelope.
+
+`promote <root> <new-destination> --manifest <baseline> --signature <bundle> [--policy <policy>]` verifies the release gate, copies files into a temporary staging directory, rehashes copied bytes, verifies the staged inventory, and renames the staging directory to the new destination. Existing destinations are rejected. A changed source or staged file blocks publication.
+
+## Git integration
+
+`install-hooks <repo> --manifest <baseline> --signature <bundle> [--policy <policy>]` installs executable pre-commit and pre-push hooks. Existing hook files are preserved by refusing to overwrite them. Hooks export the Git index into a temporary directory and verify those exact staged bytes. Both hooks evaluate the index. For a release branch, run the release gate on the exact checkout being packaged as well. Baselines should describe tracked artifact files in that index. Private keys are unnecessary for hook verification.
+
+## Inspection boundaries
+
+Hashes stream raw files using configurable chunks (`--chunk-size` bytes, default 1 MiB). Chunk changes report index, offset, and length. With both file versions available, `diff <left> <right>` streams exact differing byte ranges. It retains up to 1,000 ranges and indicates truncation. Near-duplicate candidates share at least half their chunks. Lower chunk sizes improve sensitivity for small files.
+
+CSV, JSONL, and Parquet inspection computes structural schema fingerprints, ordered content hashes, disk-backed row duplicate counts, numeric summaries, and means over 100-row windows. Duplicate ratios above 50% for datasets of at least 10 rows and numeric mean shifts above five times the previous window magnitude produce findings. These are explicit heuristics that can be adjusted with policies and waivers. Row fingerprints feed the ordered content digest and on-disk duplicate counter. Raw dataset rows and matched credentials are excluded from scan records. Config fields are persisted as per-field hashes.
+
+Pickle streams are parsed with `pickletools` and never deserialized. Object construction, callable references, extensions, and persistent ID opcodes are flagged. Stack-global names are best-effort static references. Safetensors checks cover header limits, duplicate names, supported dtype widths, shapes, offsets, overlap, gaps, and total payload length. Unknown tensor dtypes fail inspection. No model inference or training framework is loaded.
+
+Zip and tar members are audited without extraction. Paths, links, device members, duplicate member paths, digests, nested archives, scripts, and pickle members are inspected. Nested archives block and require separate inventory. Archive inspection has a total 32 MiB decompression budget and 10,000-member limit. Pickle and config inspection have 32 MiB budgets. Safetensors headers have a 16 MiB limit. Exceeding limits records blocking findings. Credential detection uses bounded pattern scanning with overlap and retains positions and pattern names. It is heuristic.
+
+Requirements files are checked for exact pins and SHA-256 syntax. Where hashes are supplied, matching local wheels must be present and their digests must match. Pipfile, Poetry, and uv lockfiles receive structural pin checks. Local distributions referenced by Poetry and uv hashes are checked when present. This verifies locally available declarations and distributions without registry access during scans.
+
+## Audit storage and recovery
+
+SQLite stores schema version, runs, artifacts, lineage, trust records, waivers, and an append-only audit table. Audit entries include previous-entry hashes. SQLite triggers reject audit updates and deletion through normal SQL. Cross-process locks serialize writes and JSONL export. Read APIs query SQLite directly.
+
+Each mutation verifies the existing SQLite audit chain and its JSONL mirror. A committed SQLite change is followed by a flushed, synced JSONL append. A process crash between these operations can leave the mirror stale and causes subsequent mutations to fail closed. Inspect the database and log, then run `audit-repair` to explicitly regenerate the JSONL mirror from a valid database chain using atomic replacement. Repair itself records an event. A corrupted database chain cannot be repaired this way. `audit-verify` checks both copies.
+
+The chain makes changes detectable relative to retained state. A filesystem administrator can replace the entire database, log, and trust store. Preserve signed attestations or external copies when independent historical evidence is required.
+
+## Dashboard
+
+The server binds `127.0.0.1` and permits scan roots only inside the directory approved by `serve --root`. It uses bundled HTML/CSS/JavaScript, host validation, a strict content security policy, same-origin checks, and a session token for mutations. The black-and-white interface uses a text-only name, keyboard focus management, responsive layouts, and nine views. These cover scan history, filtered artifact details, policy gates, run comparison, lineage, tests, waivers, audit events, and signing-key trust status. Outcome charts, latency distributions, and format findings come from actual database rows. An empty database starts with empty views.
+
+Choose a run from the selector to inspect its artifacts and download its AIBOM or full report. The comparison page checks two stored inventories without rescanning disk. It shows added, removed, modified, and metadata changes. Different chunk sizes are identified explicitly and their offsets are omitted. The audit page paginates actual events and can reverify the chain. The trust-store view displays fingerprints and active, expired, or revoked status.
+
+The local API additionally exposes `GET /api/compare?baseline=<run-id>&current=<run-id>`, `GET /api/runs/<run-id>/manifest`, `GET /api/runs/<run-id>/report`, `GET /api/audit/events?limit=25&offset=0`, and `GET /api/keys`. Audit page sizes are bounded to 1–200 events. Download responses use generated filenames. The key endpoint returns metadata only.
+
+## Feature map
+
+The Tests page adds five functional test workflows. Start the Python suite, dashboard suite, or both. Watch completed cases and counts update while the suite runs. Review saved test runs after restarting the server. Inspect individual assertion, collection, setup, teardown, and skip diagnostics. Use **Rerun failed tests** to execute only failed/error cases from a completed run, preserving the original result and linking the new run to it.
+
+The runner executes fixed local project commands. Python requires pytest and the checkout's `tests` directory. Dashboard tests require Node.js and `tests/dashboard.test.mjs`. Unavailable suites are disabled in the UI. HTTP requests can select a suite or saved run ID. The server applies its existing local mutation token and origin checks. Only one run can be active per state directory, including across server instances.
+
+Test records use SQLite schema version 2, which adds a table and preserves version 1 scan and audit data. Start/finish/recovery events enter the audit chain. Progress updates refresh a heartbeat. Runs with a heartbeat older than 30 seconds become interrupted when history is inspected. Normal server shutdown stops owned test subprocesses. Each suite has a five-minute execution limit, an 8 MiB output limit, and a 32 MiB progress-event limit. Reports retain the final 64 KB of runner output and up to 12 KB of detail per case. Python case progress is streamed during execution. Dashboard case results are parsed from Node's JUnit report when that short suite finishes.
+
+The test API uses `GET /api/tests` for history and availability, `GET /api/tests/<id>` for full progress/results, and `POST /api/tests` with either `{"suite":"python"}`, `{"suite":"dashboard"}`, `{"suite":"all"}`, or `{"rerun":"<saved-test-run-id>"}`. A successful start returns 202 and a conflicting active run returns 409. Reruns retain their source run ID and reject references outside the trusted project test directory.
+
+The full mapping of the requested 50 features is in [FEATURES.md](FEATURES.md). Tests use fresh temporary directories and actual artifact bytes. `tests/test_core.py` covers hashing, signing, static parsing, datasets, policies, persistence, lineage, concurrency, tampering, audit integrity, and promotion. `tests/test_contracts.py` covers CLI outputs/exit codes, hooks, key rotation, and live loopback dashboard endpoints.

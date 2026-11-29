@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="sgsc-token" content="__TOKEN__">
+  <title>Supply Chain Observatory</title>
+  <link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to workspace</a>
+  <aside class="sidebar">
+    <a class="brand" href="/">Supply Chain <br>Observatory</a>
+    <nav aria-label="Workspace navigation">
+      <p class="nav-label">Workspace</p>
+      <button type="button" data-view="overview" aria-current="page">Overview</button>
+      <button type="button" data-view="artifacts">Artifacts</button>
+      <button type="button" data-view="gates">Policy gates</button>
+      <button type="button" data-view="comparison">Run comparison</button>
+      <button type="button" data-view="lineage">Lineage</button>
+      <button type="button" data-view="tests">Tests</button>
+      <p class="nav-label">Governance</p>
+      <button type="button" data-view="waivers">Waivers</button>
+      <button type="button" data-view="audit-log">Audit log</button>
+      <button type="button" data-view="trust-store">Trust store</button>
+    </nav>
+    <div class="sidebar-footer"><span>Local workspace</span><span id="audit">Checking audit integrity</span></div>
+  </aside>
+  <main id="main" tabindex="-1">
+    <div class="topbar"><span>Secure GenAI Supply Chain</span><button type="button" class="text-button" id="refresh">Refresh data</button></div>
+    <header class="page-header">
+      <div><h1 id="title" tabindex="-1">Overview</h1><p id="page-description">Verification activity across your local artifact supply chain.</p></div>
+      <button type="button" id="new-scan" aria-expanded="false" aria-controls="scan-panel">New scan</button>
+    </header>
+    <section class="panel scan-panel" id="scan-panel" aria-labelledby="scan-title" hidden>
+      <div class="section-heading"><h2 id="scan-title">Scan local artifacts</h2><button type="button" class="text-button" id="close-scan">Close</button></div>
+      <form id="scan">
+        <label class="root-label">Artifact directory<input id="root" required autocomplete="off" spellcheck="false"></label>
+        <label>Pipeline stage<select id="stage"><option value="ingest">Ingest</option><option value="train">Train / fine-tune</option><option value="package">Package</option><option value="release">Release</option></select></label>
+        <label class="check"><input type="checkbox" id="deterministic">Repeat verification</label>
+        <button type="submit" id="scan-button">Run scan</button>
+      </form>
+      <p class="help" id="baseline-info"></p>
+    </section>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div class="run-context" id="run-context">
+      <label>Selected run<select id="run-select"><option value="">No recorded runs</option></select></label>
+      <div class="run-summary" id="run-summary">Select a recorded run to inspect its artifacts and policy results.</div>
+      <div class="export-actions"><button type="button" class="secondary" id="copy-run-link">Copy page link</button><a class="button secondary" id="export-csv" aria-disabled="true">Download CSV</a><a class="button secondary" id="export-manifest" aria-disabled="true">Download AIBOM</a><a class="button secondary" id="export-report" aria-disabled="true">Download report</a></div>
+    </div>
+    <section id="overview" class="view" aria-labelledby="title">
+      <div class="metrics">
+        <article><h2>Recorded runs</h2><strong id="run-count">0</strong><p>All local scans and verifications</p></article>
+        <article><h2>Pass rate</h2><strong id="pass-rate">—</strong><p id="pass-count">No evaluated runs</p></article>
+        <article><h2>Blocked gates</h2><strong id="block-count">0</strong><p>Runs requiring review</p></article>
+        <article><h2>Median check time</h2><strong id="latency">—</strong><p>Across recorded runs</p></article>
+      </div>
+      <div class="charts">
+        <article class="panel"><div class="section-heading"><h2>Verification history</h2><span class="subtle" id="trend-count"></span></div><div id="trend" class="trend" role="group" aria-label="Historical gate outcomes"></div><div class="chart-legend"><span class="legend-pass">Passed</span><span class="legend-block">Blocked</span></div></article>
+        <article class="panel"><h2>Findings by format</h2><div id="risks" class="bars"></div></article>
+        <article class="panel"><h2>Check latency</h2><div id="latency-chart" class="bars"></div></article>
+      </div>
+      <article class="panel table-panel">
+        <div class="section-heading"><div><h2>Scan history</h2><p class="help" id="history-count"></p></div><div class="filters"><input type="search" id="history-search" aria-label="Search scan history" placeholder="Search directory or run ID"><select id="history-status" aria-label="Filter run status"><option value="all">All results</option><option value="passed">Passed</option><option value="blocked">Blocked</option></select></div></div>
+        <div class="table-wrap" tabindex="0" aria-label="Scan history"><table><caption class="sr-only">Recorded scans and verifications</caption><thead><tr><th scope="col">Started</th><th scope="col">Directory</th><th scope="col">Operation</th><th scope="col">Result</th><th scope="col">Duration</th><th scope="col">Run</th></tr></thead><tbody id="runs"></tbody></table></div>
+        <p id="empty-runs" class="empty">Start a scan to build your local verification history.</p>
+      </article>
+    </section>
+    <section id="artifacts" class="view" hidden aria-labelledby="title">
+      <article class="panel table-panel"><div class="section-heading"><div><h2>Artifact inventory</h2><p class="help" id="artifact-count">No run selected</p></div><div class="filters"><input type="search" id="artifact-search" placeholder="Search paths or hashes" aria-label="Filter artifacts"><select id="artifact-format" aria-label="Filter artifact format"><option value="all">All formats</option></select><select id="artifact-sort" aria-label="Sort artifacts"><option value="path">Path A–Z</option><option value="size-desc">Largest first</option><option value="size-asc">Smallest first</option><option value="format">Format A–Z</option></select><select id="artifact-status" aria-label="Verification status"><option value="all">All statuses</option><option value="passed">Passed</option><option value="blocked">Blocked</option></select></div></div>
+        <div class="table-wrap" tabindex="0" aria-label="Artifact inventory"><table><thead><tr><th scope="col">Artifact</th><th scope="col">Format</th><th scope="col">Size</th><th scope="col">SHA-256</th><th scope="col">Status</th></tr></thead><tbody id="artifact-rows"></tbody></table></div><p class="empty" id="empty-artifacts">Select a run to inspect its inventory.</p>
+      </article>
+      <article class="panel" id="artifact-detail" hidden><div class="section-heading"><h2 id="artifact-name" tabindex="-1">Artifact details</h2><button type="button" id="close-artifact" class="text-button">Close details</button></div><dl id="artifact-properties" class="property-grid"></dl><div id="artifact-findings"></div><details><summary>Full artifact record</summary><pre id="artifact-json"></pre></details></article>
+      <article class="panel"><h2>Duplicate and similar artifacts</h2><div id="duplicates" class="stack"></div></article>
+    </section>
+    <section id="gates" class="view" hidden aria-labelledby="title">
+      <div class="summary-strip" id="gate-summary">Select a run to review its evaluated rules.</div>
+      <article class="panel table-panel"><div class="section-heading"><h2>Evaluation trace</h2><div class="filters"><input type="search" id="gate-search" aria-label="Search policy checks" placeholder="Search rule, path or reason"><label class="check"><input id="only-failures" type="checkbox" checked>Failures and waivers only</label></div></div><div class="table-wrap" tabindex="0" aria-label="Rule evaluation trace"><table><thead><tr><th scope="col">Artifact</th><th scope="col">Rule</th><th scope="col">Severity</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead><tbody id="gate-rows"></tbody></table></div><p class="empty" id="empty-gates">No run selected.</p></article>
+      <article class="panel"><div class="section-heading"><h2>Signed baseline changes</h2><span class="subtle" id="change-count"></span></div><div id="changes" class="stack"></div><details><summary>Rule inputs and waiver references</summary><pre id="trace-json"></pre></details></article>
+    </section>
+    <section id="comparison" class="view" hidden aria-labelledby="title">
+      <article class="panel"><form id="compare-form" class="compare-form"><label>Baseline run<select id="compare-baseline" required></select></label><label>Current run<select id="compare-current" required></select></label><button type="submit" id="compare-button">Compare runs</button></form><p class="help">Compare recorded content and metadata, including added and missing files.</p></article>
+      <article class="panel"><div class="section-heading"><h2>Comparison results</h2><span id="comparison-summary" class="subtle"></span></div><p class="help" id="comparison-context"></p><div id="comparison-changes" class="stack"><p class="empty">Choose two recorded runs to inspect their differences.</p></div></article>
+    </section>
+    <section id="lineage" class="view" hidden aria-labelledby="title">
+      <article class="panel"><div class="section-heading"><h2>Artifact ancestry</h2><input type="search" id="lineage-search" aria-label="Filter lineage" placeholder="Search digest or artifact name"></div><p class="help">Parent references recorded across local runs. Names resolve from the selected inventory.</p><div id="lineage-graph" class="stack"></div></article>
+    </section>
+    <section id="waivers" class="view" hidden aria-labelledby="title">
+      <article class="panel table-panel"><div class="section-heading"><h2>Policy exceptions</h2><select id="waiver-status" aria-label="Filter waiver status"><option value="all">All exceptions</option><option value="active">Active</option><option value="expired">Expired</option></select></div><div class="table-wrap" tabindex="0" aria-label="Policy exceptions"><table><thead><tr><th scope="col">Artifact digest</th><th scope="col">Rule</th><th scope="col">Approver</th><th scope="col">Justification</th><th scope="col">Expires</th><th scope="col">Status</th></tr></thead><tbody id="waiver-rows"></tbody></table></div><p id="empty-waivers" class="empty">No exceptions recorded.</p></article>
+      <article class="panel"><h2>Create a temporary exception</h2><p class="help">Exceptions apply to an exact artifact digest and rule until the specified expiry.</p><form id="waiver-form" class="waiver-form"><label class="full-width">Artifact SHA-256<input name="digest" pattern="[a-f0-9]{64}" minlength="64" maxlength="64" required spellcheck="false"></label><label>Rule ID<input name="rule" required></label><label>Approver<input name="approver" required></label><label class="full-width">Justification<textarea name="justification" rows="3" required></textarea></label><label>Expiry with timezone<input name="expires" placeholder="YYYY-MM-DDTHH:MM:SS+02:00" required aria-describedby="expiry-help"><span class="help" id="expiry-help">Include a date, time and UTC offset.</span></label><div class="form-action"><button type="submit" id="waiver-button">Record waiver</button></div></form></article>
+    </section>
+    <section id="audit-log" class="view" hidden aria-labelledby="title">
+      <article class="panel"><div class="section-heading"><h2>Audit integrity</h2><button type="button" class="secondary" id="verify-audit">Verify chain</button></div><p id="audit-result" class="summary-strip">Checking local audit chain.</p></article>
+      <article class="panel table-panel"><div class="section-heading"><h2>Recorded events</h2><span class="subtle" id="audit-count"></span></div><div class="table-wrap" tabindex="0" aria-label="Audit events"><table><thead><tr><th scope="col">Sequence</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Record</th><th scope="col">Entry hash</th></tr></thead><tbody id="audit-rows"></tbody></table></div><p id="empty-audit" class="empty">No audit events recorded.</p><div class="pagination"><button type="button" class="secondary" id="audit-prev">Previous events</button><button type="button" class="secondary" id="audit-next">Older events</button></div></article>
+    </section>
+    <section id="trust-store" class="view" hidden aria-labelledby="title">
+      <article class="panel table-panel"><div class="section-heading"><h2>Trusted signing keys</h2><span class="subtle" id="key-count"></span></div><div class="table-wrap" tabindex="0" aria-label="Signing key trust records"><table><thead><tr><th scope="col">Fingerprint</th><th scope="col">Created</th><th scope="col">Expires</th><th scope="col">Trust status</th></tr></thead><tbody id="key-rows"></tbody></table></div><p id="empty-keys" class="empty">No signing keys recorded. Generate or import a key with the local CLI.</p></article>
+    </section>
+    <section id="tests" class="view" hidden aria-labelledby="title">
+      <article class="panel"><div class="section-heading"><h2>Run project tests</h2><button type="button" class="secondary" id="refresh-tests">Refresh results</button></div>
+        <form id="test-form" class="compare-form"><label>Test suite<select id="test-suite"><option value="all">All suites</option><option value="python">Python tests</option><option value="dashboard">Dashboard tests</option></select></label><button type="submit" id="start-tests">Run tests</button></form>
+        <p class="help">Runs the project's local tests with your current development environment.</p>
+      </article>
+      <article class="panel"><div class="section-heading"><h2 id="test-result-title">Test results</h2><button type="button" class="secondary" id="rerun-tests" disabled>Rerun failed tests</button></div>
+        <div id="test-summary" class="summary-strip" role="status" aria-live="polite">Choose a suite to start a test run.</div>
+        <progress id="test-progress" value="0" max="1" aria-label="Completed test cases"></progress>
+        <p id="test-error" class="help"></p>
+        <div class="section-heading"><h2>Case results</h2><label class="check"><input type="checkbox" id="test-failures-only">Failures only</label></div>
+        <div class="table-wrap" tabindex="0" aria-label="Test case results"><table><thead><tr><th scope="col">Test</th><th scope="col">Suite</th><th scope="col">Result</th><th scope="col">Duration</th><th scope="col">Details</th></tr></thead><tbody id="test-case-rows"></tbody></table></div>
+        <p id="empty-test-cases" class="empty">Test cases will appear as they finish.</p>
+        <details><summary>Runner output</summary><pre id="test-output"></pre></details>
+      </article>
+      <article class="panel table-panel"><div class="section-heading"><h2>Saved test runs</h2><span class="subtle" id="test-history-count"></span></div>
+        <div class="table-wrap" tabindex="0" aria-label="Saved test runs"><table><thead><tr><th scope="col">Started</th><th scope="col">Suite</th><th scope="col">Result</th><th scope="col">Passed</th><th scope="col">Failed / errors</th><th scope="col">Run</th></tr></thead><tbody id="test-history-rows"></tbody></table></div>
+        <p id="empty-test-history" class="empty">No test runs recorded in this workspace.</p>
+      </article>
+    </section>
+  </main>
+</body>
+</html>
+

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "secure-genai-supply-chain"
+version = "0.1.0"
+description = "Offline artifact inventory, signatures, policy gates and local audit dashboard"
+requires-python = ">=3.12"
+dependencies = ["cryptography>=43", "blake3>=1", "PyYAML>=6", "pyarrow>=18"]
+
+[project.scripts]
+sgsc = "sgsc.cli:main"
+
+[tool.setuptools.package-data]
+sgsc = ["static/*"]
+
+[tool.setuptools.packages.find]
+include = ["sgsc*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
