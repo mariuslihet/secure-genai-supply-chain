@@ -17,10 +17,12 @@ CREATE TABLE IF NOT EXISTS waivers(id TEXT PRIMARY KEY, digest TEXT NOT NULL, ru
 CREATE TABLE IF NOT EXISTS trust(fingerprint TEXT PRIMARY KEY, public_pem TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, expires TEXT, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(sequence INTEGER PRIMARY KEY, payload TEXT NOT NULL, hash TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS test_runs(id TEXT PRIMARY KEY, created TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ai_responses(id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), created TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ai_run ON ai_responses(run_id,created);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_test_run ON test_runs(status) WHERE status='running';
 CREATE TRIGGER IF NOT EXISTS immutable_audit_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT,'audit records are append only'); END;
 CREATE TRIGGER IF NOT EXISTS immutable_audit_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT,'audit records are append only'); END;
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 """
 
 
@@ -33,7 +35,7 @@ class Store:
         self.mutex = threading.RLock()
         with self.connect() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 2:
+            if version > 3:
                 raise ValueError("Database schema is newer than this application")
             db.executescript(SCHEMA)
 

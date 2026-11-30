@@ -12,6 +12,7 @@ from .engine import Engine, differences
 from .test_runner import TestRunner, TestRunBusy
 from .health import health_check
 from .reports import scan_sarif, scan_junit, test_junit
+from .ai import AIService, AIUnavailable, AIBusy
 
 
 def inventory_csv(run):
@@ -59,12 +60,13 @@ def compare_runs(store, baseline_id, current_id):
             "same_root": baseline["root"] == current["root"]}
 
 
-def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None, test_runner=None):
+def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None, test_runner=None, ai_service=None):
     engine = Engine(store)
     approved = engine.check_root(root)
     token = secrets.token_urlsafe(32)
     static = Path(__file__).parent / "static"
     runner = test_runner or TestRunner(store)
+    ai = ai_service or AIService(store)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -101,6 +103,8 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                     return self.respond(200, {"root": str(approved), "signed_baseline": baseline is not None})
                 if path == "/api/health":
                     return self.respond(200, health_check(store))
+                if path == "/api/ai/status":
+                    return self.respond(200, ai.status())
                 if path == "/api/tests":
                     return self.respond(200, {"runs": runner.history(), "available": runner.availability()})
                 if path.startswith("/api/tests/") and len(path.strip("/").split("/")) == 3:
@@ -122,6 +126,8 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                     parts = path.strip("/").split("/")
                     if len(parts) == 3:
                         return self.respond(200, store.run(parts[2]))
+                    if len(parts) == 4 and parts[3] == "ai":
+                        return self.respond(200, ai.history(parts[2]))
                     if len(parts) == 4 and parts[3] in {"manifest", "report", "inventory.csv", "sarif", "junit"}:
                         run = store.run(parts[2])
                         # Download names are generated from the stored UUID, never URL input.
@@ -133,7 +139,11 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                             return self.respond(200, scan_sarif(run), filename=f"scan-{run_id}.sarif")
                         if parts[3] == "junit":
                             return self.respond(200, scan_junit(run), "application/xml", f"scan-{run_id}.xml")
-                        payload = run["manifest"] if parts[3] == "manifest" else run
+                        payload = run["manifest"] if parts[3] == "manifest" else dict(run)
+                        if parts[3] == 'report':
+                            analyses = [r for r in ai.history(run_id) if r['kind'] == 'analysis']
+                            if analyses:
+                                payload['ai_analysis'] = analyses
                         return self.respond(200, payload, filename=f"{parts[3]}-{run_id}.json")
                     return self.respond(404, {"error": "Unknown run resource"})
                 if path == "/api/compare":
@@ -167,12 +177,28 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
             origin = self.headers.get("Origin")
             expected = {f"http://127.0.0.1:{self.server.server_port}", f"http://localhost:{self.server.server_port}"}
             if not self.valid_host() or self.headers.get("X-SGSC-Token") != token or (origin and origin not in expected):
+                # Windows can reset a closed socket with unread request bytes,
+                # hiding the 403 response. Drain only a bounded body first.
+                try:
+                    rejected_length = int(self.headers.get("Content-Length", "0"))
+                    if 0 < rejected_length <= 65536:
+                        self.connection.settimeout(3)
+                        self.rfile.read(rejected_length)
+                except (ValueError, OSError):
+                    pass
                 return self.respond(403, {"error": "Local request token required"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if length < 0 or length > 65536 or self.headers.get("Content-Type") != "application/json":
                     raise ValueError("Expected bounded JSON request")
                 body = json.loads(self.rfile.read(length))
+                if self.path in {"/api/ai/analyze", "/api/ai/chat"}:
+                    allowed = {"run", "question"} if self.path.endswith('/chat') else {"run"}
+                    if not isinstance(body, dict) or set(body) != allowed or not isinstance(body.get('run'), str):
+                        raise ValueError('Provide a saved run and, for chat, a question')
+                    if self.path.endswith('/chat') and not isinstance(body['question'], str):
+                        raise ValueError('Provide a chat question')
+                    return self.respond(200, ai.generate(body['run'], body.get('question')))
                 if self.path == "/api/tests":
                     if not isinstance(body, dict) or set(body) - {"suite", "rerun"} or ("suite" in body and "rerun" in body):
                         raise ValueError("Choose a fixed suite or a saved run to rerun")
@@ -189,7 +215,9 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                 if self.path == "/api/waivers":
                     return self.respond(201, store.add_waiver(body["digest"], body["rule"], body["approver"], body["justification"], body["expires"]))
                 self.respond(404, {"error": "Unknown endpoint"})
-            except TestRunBusy as exc:
+            except AIUnavailable as exc:
+                self.respond(503, {"error": str(exc)})
+            except (TestRunBusy, AIBusy) as exc:
                 self.respond(409, {"error": str(exc)})
             except Exception as exc:
                 self.respond(400, {"error": str(exc) or type(exc).__name__})

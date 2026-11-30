@@ -50,7 +50,7 @@ def verify_wheel(path, expected_version=None):
         entry_points.read_string(archive.read(info + "/entry_points.txt").decode("utf-8"))
         if entry_points.get("console_scripts", "sgsc", fallback="").strip() != "sgsc.cli:main":
             raise ValueError("Wheel is missing the sgsc command entry point")
-        required = {"sgsc/cli.py", "sgsc/engine.py", "sgsc/reports.py", "sgsc/health.py", "sgsc/static/index.html",
+        required = {"sgsc/cli.py", "sgsc/engine.py", "sgsc/reports.py", "sgsc/health.py", "sgsc/ai.py", "sgsc/static/index.html",
                     "sgsc/static/app.js", "sgsc/static/style.css", "sgsc/static/dashboard-model.mjs", "sgsc/_hook_entry.py"}
         if not required.issubset(names):
             raise ValueError("Wheel is missing application modules or dashboard resources")

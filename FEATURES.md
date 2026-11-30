@@ -65,6 +65,8 @@ The Tests page adds suite execution, live progress, saved SQLite test history, p
 
 ## Verification and delivery additions
 
+The AI workspace adds local model-generated scan analysis, regeneration, and scan-specific chat with persisted history. Each request uses a fresh sampling seed and bounded scan metadata. AI analyses appear in downloaded JSON reports with model, source timestamp, evidence digest, and generation metadata. Ollama and llama.cpp loopback providers are supported, with explicit provider errors instead of substitute answers. CLI commands provide analysis, chat, and model readiness. Integration tests cover provider requests, isolation, redaction, persistence, API security, and failure handling; an opt-in live test exercises actual local model inference.
+
 Saved scans export SARIF 2.1.0 and JUnit XML, and saved test runs export JUnit/JSON evidence. The Policy lab previews rules against recorded inventories with audited policy digests and source timestamps. Health checks inspect local runtimes, SQLite, and audit integrity. CLI commands expose all of these operations.
 
 Three GitHub Actions workflows cover the cross-platform test matrix, security analysis, and manually gated draft package releases. Build verification checks archive paths, wheel RECORD hashes, dashboard assets, command entry points, and metadata versions. Installed-wheel smoke tests exercise the app outside the source checkout. Workflow actions use immutable commit pins. Reports, policy previews, package corruption, release inputs, and workflow contracts have dedicated regression tests.

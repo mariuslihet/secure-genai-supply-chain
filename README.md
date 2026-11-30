@@ -150,7 +150,7 @@ The chain makes changes detectable relative to retained state. A filesystem admi
 
 ## Dashboard
 
-The server binds `127.0.0.1` and permits scan roots only inside the directory approved by `serve --root`. It uses bundled HTML/CSS/JavaScript, host validation, a strict content security policy, same-origin checks, and a session token for mutations. The black-and-white interface uses a text-only name, keyboard focus management, responsive layouts, and ten views. These cover scan history, filtered artifact details, policy gates, policy previews, run comparison, lineage, tests, waivers, audit events, and signing-key trust status. Outcome charts, latency distributions, and format findings come from actual database rows. An empty database starts with empty views.
+The server binds `127.0.0.1` and permits scan roots only inside the directory approved by `serve --root`. It uses bundled HTML/CSS/JavaScript, host validation, a strict content security policy, same-origin checks, and a session token for mutations. The black-and-white interface uses a text-only name, keyboard focus management, responsive layouts, and eleven views. These cover scan history, filtered artifact details, policy gates, policy previews, AI analysis and chat, run comparison, lineage, tests, waivers, audit events, and signing-key trust status. Outcome charts, latency distributions, and format findings come from actual database rows. An empty database starts with empty views.
 
 Choose a run from the selector to inspect its artifacts and download its AIBOM or full report. The comparison page checks two stored inventories without rescanning disk. It shows added, removed, modified, and metadata changes. Different chunk sizes are identified explicitly and their offsets are omitted. The audit page paginates actual events and can reverify the chain. The trust-store view displays fingerprints and active, expired, or revoked status.
 
@@ -173,6 +173,40 @@ The Policy lab evaluates a JSON policy against the selected run's saved inventor
 Environment checks inspect the Python version, required modules, SQLite structure/foreign keys, audit integrity, and test/runtime availability. `doctor` exits nonzero for required failures. `--require-tests` makes unavailable test runtimes blocking. The Audit log page provides the same health check interactively.
 
 The report endpoints are `GET /api/runs/<id>/sarif`, `GET /api/runs/<id>/junit`, `GET /api/tests/<id>/junit`, and `GET /api/tests/<id>/report`. Health is exposed at `GET /api/health`. `POST /api/policy-preview` accepts `run`, a `policy` object, and an optional `stage`, with the existing local request-token protection.
+
+## Local AI analysis and chat
+
+The AI workspace uses an actual local language model to interpret the selected scan and answer follow-up questions. Each Generate fresh analysis or Send question action performs a new inference request with a fresh sampling seed and temperature 0.75. Wording can vary; identical evidence can still support the same conclusions. The recorded security verdict remains authoritative. Model-generated advice can be incorrect and requires review.
+
+On Windows, start the installed local runtime with the following command. The first installation downloads the official Ollama runtime and a quantized Qwen 3B model, verifies SHA-256 checksums, and imports the model. The runtime binds loopback and disables Ollama cloud features. NVIDIA GPUs are discovered automatically. The 4 GB RTX A500 was used for local verification.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start_ai.ps1 -Install
+python -m sgsc ai-status
+```
+
+Subsequent starts use `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start_ai.ps1`. This applies only to that helper process and does not change the system execution policy. On other platforms, install [Ollama](https://ollama.com/download), import or pull your chosen model, and set `SGSC_AI_MODEL` to its exact name before starting the dashboard. The default is `qwen2.5-3b-instruct` at `http://127.0.0.1:11434`. Provider settings come from the server environment: `SGSC_AI_PROVIDER=ollama` or `llamacpp`, `SGSC_AI_URL` for the loopback origin, and `SGSC_AI_MODEL` for the model. The llama.cpp provider uses its `/v1/chat/completions` endpoint and defaults to port 8081. Remote AI origins are rejected.
+
+Start the dashboard normally, select a scan, and open **AI workspace**. Generate an analysis, ask follow-up questions, or regenerate an analysis. Each scan keeps its own saved conversation. The Download report JSON includes saved AI analyses alongside the unchanged scan evidence. The CLI provides the same analysis and chat actions.
+
+```sh
+python -m sgsc --state ./state analyze <scan-run-id>
+python -m sgsc --state ./state chat <scan-run-id> "Which findings should I address first?"
+```
+
+The model receives bounded, redacted metadata: scan ID and timestamp, verdict, formats, artifact paths/digests/sizes, finding codes, and failed rule IDs. Raw files, matched credentials, dataset rows, configuration values, and the absolute scan root are excluded. Large inventories are explicitly marked as truncated. Filenames and conversation text are treated as untrusted evidence. The model has no tools and cannot execute commands, modify files, or change gates. Answers render as plain text. A missing model, empty output, or provider error produces an explicit error and saves no substitute answer.
+
+AI responses persist in SQLite with the scan ID, model/provider, sampling seed, source timestamp, evidence digest, and generation finish reason. Generation records enter the audit chain. APIs are `GET /api/ai/status`, `GET /api/runs/<id>/ai`, `POST /api/ai/analyze` with `{"run":"<id>"}`, and `POST /api/ai/chat` with `{"run":"<id>","question":"..."}`. POST endpoints require the existing local request token and same-origin checks. Generation is serialized per server and has a 180-second request timeout. Chat includes the last four turns from the selected scan.
+
+Automated integration tests exercise the provider protocol, scan isolation, fresh requests, persisted reports, bounded/redacted evidence, errors, and API protection without downloading model weights in CI. To additionally test real local model inference, start the model server and run:
+
+```powershell
+$env:SGSC_LIVE_AI = "1"
+python -m pytest -q tests/test_ai.py
+Remove-Item Env:SGSC_LIVE_AI
+```
+
+The provider protocol follows the official [Ollama chat API](https://docs.ollama.com/api/chat). Local model weights are stored under the ignored `.local-ai` directory and excluded from distributions.
 
 ## CI/CD workflows
 
@@ -205,7 +239,7 @@ The Tests page adds five functional test workflows. Start the Python suite, dash
 
 The runner executes fixed local project commands. Python requires pytest and the checkout's `tests` directory. Dashboard tests require Node.js and `tests/dashboard.test.mjs`. Unavailable suites are disabled in the UI. HTTP requests can select a suite or saved run ID. The server applies its existing local mutation token and origin checks. Only one run can be active per state directory, including across server instances.
 
-Test records use SQLite schema version 2, which adds a table and preserves version 1 scan and audit data. Start/finish/recovery events enter the audit chain. Progress updates refresh a heartbeat. Runs with a heartbeat older than 30 seconds become interrupted when history is inspected. Normal server shutdown stops owned test subprocesses. Each suite has a five-minute execution limit, an 8 MiB output limit, and a 32 MiB progress-event limit. Reports retain the final 64 KB of runner output and up to 12 KB of detail per case. Python case progress is streamed during execution. Dashboard case results are parsed from Node's JUnit report when that short suite finishes.
+SQLite schema version 3 adds scan-linked AI responses and preserves existing scan, test, and audit records. Start/finish/recovery events enter the audit chain. Progress updates refresh a heartbeat. Runs with a heartbeat older than 30 seconds become interrupted when history is inspected. Normal server shutdown stops owned test subprocesses. Each suite has a five-minute execution limit, an 8 MiB output limit, and a 32 MiB progress-event limit. Reports retain the final 64 KB of runner output and up to 12 KB of detail per case. Python case progress is streamed during execution. Dashboard case results are parsed from Node's JUnit report when that short suite finishes.
 
 The test API uses `GET /api/tests` for history and availability, `GET /api/tests/<id>` for full progress/results, and `POST /api/tests` with either `{"suite":"python"}`, `{"suite":"dashboard"}`, `{"suite":"all"}`, or `{"rerun":"<saved-test-run-id>"}`. A successful start returns 202 and a conflicting active run returns 409. Reruns retain their source run ID and reject references outside the trusted project test directory.
 

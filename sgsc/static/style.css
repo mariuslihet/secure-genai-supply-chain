@@ -219,3 +219,9 @@ pre { max-height: 450px; background: #f7f7f7; border: 1px solid #e2e2e2; border-
   .lineage-edge .relationship { text-align: left; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+.ai-message { padding: 20px 0; border-top: 1px solid #dedede; }
+.ai-message h3 { margin: 0 0 8px; font-size: 15px; }
+.ai-answer, .ai-question { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.ai-question { font-weight: 600; }
+#ai-question { display: block; width: 100%; margin: 10px 0 16px; }
+#ai-chat-form { margin-top: 20px; }

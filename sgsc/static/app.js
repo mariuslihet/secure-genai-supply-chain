@@ -7,6 +7,7 @@ import {
 const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="sgsc-token"]').content;
 const pages = {
+  ai: ['AI workspace', 'Fresh model analysis and conversations grounded in the selected scan.'],
   overview: ['Overview', 'Verification activity across your local artifact supply chain.'],
   artifacts: ['Artifacts', 'Inspect file integrity, dataset structure, and provenance for the selected run.'],
   gates: ['Policy gates', 'Review evaluated rules, exceptions, and changes against the signed baseline.'],
@@ -111,11 +112,12 @@ function view(name, focus = true) {
   }
   $('title').textContent = pages[page][0];
   $('page-description').textContent = pages[page][1];
-  $('run-context').hidden = !['overview', 'artifacts', 'gates', 'lineage', 'policy-lab'].includes(page);
+  $('run-context').hidden = !['overview', 'artifacts', 'gates', 'lineage', 'policy-lab', 'ai'].includes(page);
   document.title = pages[page][0] + ' · Supply Chain Observatory';
   history.replaceState(null, '', routeHash(page, selected?.id || initialRoute.run));
   if (focus) $('title').focus();
   if (page === 'tests') loadTestHistory().catch(handleError);
+  if (page === 'ai' && selected) loadAI(selected.id).catch(handleError);
 }
 
 function renderTestResult(record) {
@@ -296,6 +298,7 @@ async function selectRun(id) {
   }
   if (version !== selectionVersion) return false;
   selected = record;
+  loadAI(record.id).catch(handleError);
   history.replaceState(null, '', routeHash(currentPage, record.id));
   $('run-select').value = record.id;
   $('run-summary').replaceChildren(badge(record.status), document.createTextNode(
@@ -589,6 +592,7 @@ async function refresh() {
     renderIntegrity(integrity);
     renderKeys(keys);
     const operations = [loadAudit()];
+    if (selected) operations.push(loadAI(selected.id));
     if (!selected && runs.length) {
       const preferred = runs.find(run => run.id === initialRoute.run) || runs[0];
       operations.push(selectRun(preferred.id));
@@ -598,6 +602,53 @@ async function refresh() {
     if (version === refreshVersion) $('refresh').disabled = false;
   }
 }
+
+let aiBusy = false;
+let aiLoadVersion = 0;
+async function loadAI(runId) {
+  const version = ++aiLoadVersion;
+  $('ai-analyses').replaceChildren(node('p', 'Loading saved analyses…', 'help'));
+  $('ai-chat').replaceChildren();
+  const [records, status] = await Promise.all([api('/api/runs/' + encodeURIComponent(runId) + '/ai'), api('/api/ai/status')]);
+  if (version !== aiLoadVersion || selected?.id !== runId) return;
+  $('ai-status').textContent = status.model + ' · ' + status.message;
+  $('ai-analyze').disabled = aiBusy || !status.ready;
+  $('ai-send').disabled = aiBusy || !status.ready;
+  $('ai-analyses').replaceChildren();
+  for (const record of records) {
+    const article = node('article', undefined, 'ai-message');
+    article.append(node('h3', record.kind === 'analysis' ? 'Generated analysis' : 'You asked'),
+      node('p', record.model + ' · ' + new Date(record.created).toLocaleString(), 'help'));
+    if (record.question) article.append(node('p', record.question, 'ai-question'));
+    article.append(node('p', record.answer, 'ai-answer'));
+    if (record.finish_reason === 'length') article.append(node('p', 'Response reached the generation limit. Ask a focused follow-up.', 'help'));
+    (record.kind === 'analysis' ? $('ai-analyses') : $('ai-chat')).append(article);
+  }
+  if (!$('ai-analyses').children.length) $('ai-analyses').append(node('p', 'No generated analysis yet. Generate one for this scan.', 'help'));
+}
+
+async function generateAI(chat) {
+  if (!selected || aiBusy) return notify('Select a scan and wait for any active answer.', true);
+  const runId = selected.id;
+  const question = $('ai-question').value.trim();
+  if (chat && !question) return;
+  aiBusy = true;
+  $('ai-analyze').disabled = true;
+  $('ai-send').disabled = true;
+  $('ai-progress').textContent = 'The local model is reading scan evidence and generating an answer…';
+  try {
+    await api(chat ? '/api/ai/chat' : '/api/ai/analyze', chat ? {run: runId, question} : {run: runId});
+    if (selected?.id === runId && chat) $('ai-question').value = '';
+    notify('AI response saved for scan ' + runId.slice(0, 8) + '.');
+  } catch (error) { handleError(error); }
+  finally {
+    aiBusy = false;
+    $('ai-progress').textContent = '';
+    if (selected) await loadAI(selected.id).catch(handleError);
+  }
+}
+$('ai-analyze').addEventListener('click', () => generateAI(false));
+$('ai-chat-form').addEventListener('submit', event => { event.preventDefault(); generateAI(true); });
 
 document.querySelectorAll('nav button').forEach(button => {
   button.addEventListener('click', () => view(button.dataset.view));

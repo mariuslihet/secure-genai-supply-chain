@@ -2,6 +2,7 @@ include requirements.lock
 include FEATURES.md
 include run.ps1
 recursive-include scripts *.py
+recursive-include scripts *.ps1
 recursive-include policies *.yaml
 recursive-include tests *.py *.mjs
 recursive-include .github/workflows *.yml

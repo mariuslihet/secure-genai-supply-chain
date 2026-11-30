@@ -16,6 +16,7 @@
       <button type="button" data-view="artifacts">Artifacts</button>
       <button type="button" data-view="gates">Policy gates</button>
       <button type="button" data-view="policy-lab">Policy lab</button>
+      <button type="button" data-view="ai">AI workspace</button>
       <button type="button" data-view="comparison">Run comparison</button>
       <button type="button" data-view="lineage">Lineage</button>
       <button type="button" data-view="tests">Tests</button>
@@ -104,6 +105,17 @@
           <div class="form-action"><button type="submit" id="preview-button">Evaluate saved inventory</button></div></form>
       </article>
       <article class="panel"><h2>Policy preview</h2><p id="preview-summary" class="summary-strip" role="status" aria-live="polite">Choose a saved run and evaluate a policy.</p><div class="table-wrap" tabindex="0" aria-label="Policy preview checks"><table><thead><tr><th scope="col">Artifact</th><th scope="col">Rule</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead><tbody id="preview-rows"></tbody></table></div></article>
+    </section>
+    <section id="ai" class="view" hidden aria-labelledby="title">
+      <article class="panel"><div class="section-heading"><div><h2>AI scan analysis</h2><p class="help" id="ai-status" role="status">Checking local model availability…</p></div><button type="button" id="ai-analyze">Generate fresh analysis</button></div>
+        <p class="help">Generated from the selected scan. Review AI recommendations before acting. The recorded security verdict stays tied to the checks. Saved analyses are included in Download report.</p>
+        <div id="ai-analyses" aria-live="polite"><p>Select a scan to review its analyses.</p></div>
+      </article>
+      <article class="panel"><div class="section-heading"><h2>Chat about this scan</h2><span class="subtle">Local inference</span></div>
+        <div id="ai-chat" role="log" aria-label="Scan chat" aria-live="polite"></div>
+        <form id="ai-chat-form"><label for="ai-question">Your question</label><textarea id="ai-question" maxlength="2000" rows="3" required placeholder="Which findings should I address first?"></textarea><button type="submit" id="ai-send">Send question</button></form>
+        <p id="ai-progress" role="status" aria-live="polite"></p>
+      </article>
     </section>
     <section id="tests" class="view" hidden aria-labelledby="title">
       <article class="panel"><div class="section-heading"><h2>Run project tests</h2><button type="button" class="secondary" id="refresh-tests">Refresh results</button></div>

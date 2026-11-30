@@ -9,3 +9,4 @@ dist/
 reports/
 .coverage*
 htmlcov/
+.local-ai/

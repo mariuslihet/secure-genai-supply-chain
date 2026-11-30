@@ -87,6 +87,12 @@ def parser():
     sub.add_argument("--stage", choices=("ingest", "train", "package", "release"))
     sub = subs.add_parser("doctor")
     sub.add_argument("--require-tests", action="store_true")
+    sub = subs.add_parser("analyze", help="Generate fresh local AI analysis for a saved scan")
+    sub.add_argument("id")
+    sub = subs.add_parser("chat", help="Ask the local AI about a saved scan")
+    sub.add_argument("id")
+    sub.add_argument("question")
+    subs.add_parser("ai-status")
     return command
 
 
@@ -116,6 +122,13 @@ def execute(args):
     store = Store(args.state)
     engine = Engine(store)
     name = args.command
+    if name in {"analyze", "chat", "ai-status"}:
+        from .ai import AIService
+        service = AIService(store)
+        if name == "ai-status":
+            result = service.status()
+            return result, 0 if result['ready'] else 1
+        return service.generate(args.id, args.question if name == 'chat' else None), 0
     if name == "doctor":
         from .health import health_check
         result = health_check(store, args.require_tests)
