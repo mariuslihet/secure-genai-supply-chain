@@ -4,7 +4,7 @@ A local Python toolkit for AI artifact inventories, streamed SHA-256 and BLAKE3 
 
 ## Setup and local development
 
-Use Python 3.12+, Node.js for dashboard tests, and Git for hook integration. Run the commands from the project directory. All example paths are relative to that directory and can be replaced with your own locations.
+Use Python 3.12+, Node.js for dashboard tests, and Git for hook integration. Run the commands from the project directory. All paths are relative to that directory and can be replaced with your own locations.
 
 Create a virtual environment.
 
@@ -32,26 +32,19 @@ python -m pytest -q
 node --test tests/dashboard.test.mjs
 ```
 
-Launch the temporary demo dashboard.
+Start the dashboard for your artifact directory.
 
 ```sh
-python scripts/demo.py
+python -m sgsc --state ./state serve --root ./artifacts
 ```
 
-The PowerShell helper also combines setup, tests, and the demo.
+Run the automated tests with the PowerShell helper.
 
 ```powershell
-# Automated tests
 .\run.ps1 -Test
-
-# Tests, fresh temporary model/dataset artifacts, signed tamper demonstration,
-# and the dashboard at http://127.0.0.1:8765
-.\run.ps1 -Demo
 ```
 
-The demo generates actual safetensors weights and an adapter, JSONL and Parquet datasets, configuration, and provenance. Each invocation creates a unique temporary workspace. Its four recorded runs cover discovery, successful release verification, a deliberately modified learning rate, and successful verification after restoration. Stop the server with Ctrl+C to remove that temporary workspace.
-
-The PowerShell setup command is `.\run.ps1 -Setup`. Setup downloads the versions in `requirements.lock`. Dashboard logic tests use Node.js and its built-in test runner. Once dependencies are installed, scans, tests, the demo, and the dashboard operate offline. An offline installation can use a previously prepared wheel directory with `python -m pip install --no-index --find-links <wheel-directory> -r requirements.lock`. `python -m pip install -e .` additionally installs the `sgsc` executable. The examples below use `python -m sgsc` with the virtual environment activated.
+The PowerShell setup command is `.\run.ps1 -Setup`. Setup downloads the versions in `requirements.lock`. Dashboard logic tests use Node.js and its built-in test runner. Once dependencies are installed, scans, tests, and the dashboard operate offline. An offline installation can use a previously prepared wheel directory with `python -m pip install --no-index --find-links <wheel-directory> -r requirements.lock`. `python -m pip install -e .` additionally installs the `sgsc` executable. The commands below use `python -m sgsc` with the virtual environment activated.
 
 ## Scan and sign your files
 
@@ -95,7 +88,7 @@ Parent references must be lowercase SHA-256 digests. Cycles and self-reference f
 
 ## Policies and exceptions
 
-Policies accept JSON or YAML. `policies/strict.yaml` is a runnable example. Global `rules` apply at every stage. Rules under `stages.ingest`, `stages.train`, `stages.package`, and `stages.release` apply to that stage. Custom rules support `max`, `min`, `equals`, `in`, `present`, and `no_finding` operations over dotted artifact fields. Use `severity: warning` for advisory findings. A custom rule with an existing ID replaces that rule, except protected integrity rules.
+Policies accept JSON or YAML. `policies/strict.yaml` provides a strict policy configuration. Global `rules` apply at every stage. Rules under `stages.ingest`, `stages.train`, `stages.package`, and `stages.release` apply to that stage. Custom rules support `max`, `min`, `equals`, `in`, `present`, and `no_finding` operations over dotted artifact fields. Use `severity: warning` for advisory findings. A custom rule with an existing ID replaces that rule, except protected integrity rules.
 
 ```yaml
 rules:
@@ -187,7 +180,7 @@ Three GitHub Actions workflows support the repository's existing GitHub remote.
 
 | Workflow | Checks and outputs |
 | --- | --- |
-| [Cross-platform CI](.github/workflows/ci.yml) | Python 3.12/3.13 on Linux, Windows, and macOS, Node 22/24 dashboard tests, JUnit/coverage artifacts, a signed tamper demonstration, and verified distribution builds. |
+| [Cross-platform CI](.github/workflows/ci.yml) | Python 3.12/3.13 on Linux, Windows, and macOS, Node 22/24 dashboard tests, JUnit/coverage artifacts, signed tamper and recovery checks, and verified distribution builds. |
 | [Security analysis](.github/workflows/security.yml) | Python/JavaScript CodeQL analysis plus dedicated cryptography, archive, audit, and tamper regression checks. Runs on pull requests, main/master pushes, manual dispatch, and a weekly schedule. |
 | [Gated package release](.github/workflows/release.yml) | Manual dispatch for an existing version tag. Validates the tag against package metadata, runs the reusable CI workflow, and optionally creates a draft GitHub release containing verified packages and checksums. |
 
