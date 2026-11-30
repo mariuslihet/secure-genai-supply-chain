@@ -15,6 +15,7 @@
       <button type="button" data-view="overview" aria-current="page">Overview</button>
       <button type="button" data-view="artifacts">Artifacts</button>
       <button type="button" data-view="gates">Policy gates</button>
+      <button type="button" data-view="policy-lab">Policy lab</button>
       <button type="button" data-view="comparison">Run comparison</button>
       <button type="button" data-view="lineage">Lineage</button>
       <button type="button" data-view="tests">Tests</button>
@@ -45,7 +46,7 @@
     <div class="run-context" id="run-context">
       <label>Selected run<select id="run-select"><option value="">No recorded runs</option></select></label>
       <div class="run-summary" id="run-summary">Select a recorded run to inspect its artifacts and policy results.</div>
-      <div class="export-actions"><button type="button" class="secondary" id="copy-run-link">Copy page link</button><a class="button secondary" id="export-csv" aria-disabled="true">Download CSV</a><a class="button secondary" id="export-manifest" aria-disabled="true">Download AIBOM</a><a class="button secondary" id="export-report" aria-disabled="true">Download report</a></div>
+      <div class="export-actions"><button type="button" class="secondary" id="copy-run-link">Copy page link</button><a class="button secondary" id="export-csv" aria-disabled="true">Download CSV</a><a class="button secondary" id="export-manifest" aria-disabled="true">Download AIBOM</a><a class="button secondary" id="export-report" aria-disabled="true">Download report</a><a class="button secondary" id="export-sarif" aria-disabled="true">SARIF</a><a class="button secondary" id="export-junit" aria-disabled="true">JUnit</a></div>
     </div>
     <section id="overview" class="view" aria-labelledby="title">
       <div class="metrics">
@@ -89,18 +90,27 @@
       <article class="panel"><h2>Create a temporary exception</h2><p class="help">Exceptions apply to an exact artifact digest and rule until the specified expiry.</p><form id="waiver-form" class="waiver-form"><label class="full-width">Artifact SHA-256<input name="digest" pattern="[a-f0-9]{64}" minlength="64" maxlength="64" required spellcheck="false"></label><label>Rule ID<input name="rule" required></label><label>Approver<input name="approver" required></label><label class="full-width">Justification<textarea name="justification" rows="3" required></textarea></label><label>Expiry with timezone<input name="expires" placeholder="YYYY-MM-DDTHH:MM:SS+02:00" required aria-describedby="expiry-help"><span class="help" id="expiry-help">Include a date, time and UTC offset.</span></label><div class="form-action"><button type="submit" id="waiver-button">Record waiver</button></div></form></article>
     </section>
     <section id="audit-log" class="view" hidden aria-labelledby="title">
+      <article class="panel"><div class="section-heading"><h2>Environment health</h2><button type="button" class="secondary" id="check-health">Check environment</button></div><p id="health-summary" class="help" role="status" aria-live="polite">Check local dependencies, SQLite integrity, audit records, and test runtimes.</p><div id="health-checks" class="stack"></div></article>
       <article class="panel"><div class="section-heading"><h2>Audit integrity</h2><button type="button" class="secondary" id="verify-audit">Verify chain</button></div><p id="audit-result" class="summary-strip">Checking local audit chain.</p></article>
       <article class="panel table-panel"><div class="section-heading"><h2>Recorded events</h2><span class="subtle" id="audit-count"></span></div><div class="table-wrap" tabindex="0" aria-label="Audit events"><table><thead><tr><th scope="col">Sequence</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Record</th><th scope="col">Entry hash</th></tr></thead><tbody id="audit-rows"></tbody></table></div><p id="empty-audit" class="empty">No audit events recorded.</p><div class="pagination"><button type="button" class="secondary" id="audit-prev">Previous events</button><button type="button" class="secondary" id="audit-next">Older events</button></div></article>
     </section>
     <section id="trust-store" class="view" hidden aria-labelledby="title">
       <article class="panel table-panel"><div class="section-heading"><h2>Trusted signing keys</h2><span class="subtle" id="key-count"></span></div><div class="table-wrap" tabindex="0" aria-label="Signing key trust records"><table><thead><tr><th scope="col">Fingerprint</th><th scope="col">Created</th><th scope="col">Expires</th><th scope="col">Trust status</th></tr></thead><tbody id="key-rows"></tbody></table></div><p id="empty-keys" class="empty">No signing keys recorded. Generate or import a key with the local CLI.</p></article>
     </section>
+    <section id="policy-lab" class="view" hidden aria-labelledby="title">
+      <article class="panel"><h2>Evaluate a saved inventory</h2><p class="help">Preview rules against the selected scan's recorded artifacts. Files and signatures retain their original scan timestamps.</p>
+        <form id="policy-preview-form" class="waiver-form"><label class="full-width">Policy JSON<textarea id="preview-policy" rows="12" required spellcheck="false">{"rules": [], "stages": {}}</textarea></label>
+          <label>Pipeline stage<select id="preview-stage"><option value="ingest">Ingest</option><option value="train">Train</option><option value="package">Package</option><option value="release">Release</option></select></label>
+          <div class="form-action"><button type="submit" id="preview-button">Evaluate saved inventory</button></div></form>
+      </article>
+      <article class="panel"><h2>Policy preview</h2><p id="preview-summary" class="summary-strip" role="status" aria-live="polite">Choose a saved run and evaluate a policy.</p><div class="table-wrap" tabindex="0" aria-label="Policy preview checks"><table><thead><tr><th scope="col">Artifact</th><th scope="col">Rule</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead><tbody id="preview-rows"></tbody></table></div></article>
+    </section>
     <section id="tests" class="view" hidden aria-labelledby="title">
       <article class="panel"><div class="section-heading"><h2>Run project tests</h2><button type="button" class="secondary" id="refresh-tests">Refresh results</button></div>
         <form id="test-form" class="compare-form"><label>Test suite<select id="test-suite"><option value="all">All suites</option><option value="python">Python tests</option><option value="dashboard">Dashboard tests</option></select></label><button type="submit" id="start-tests">Run tests</button></form>
         <p class="help">Runs the project's local tests with your current development environment.</p>
       </article>
-      <article class="panel"><div class="section-heading"><h2 id="test-result-title">Test results</h2><button type="button" class="secondary" id="rerun-tests" disabled>Rerun failed tests</button></div>
+      <article class="panel"><div class="section-heading"><h2 id="test-result-title">Test results</h2><div class="export-actions"><a class="button secondary" id="test-export-junit" aria-disabled="true">Download JUnit</a><a class="button secondary" id="test-export-json" aria-disabled="true">Download JSON</a><button type="button" class="secondary" id="rerun-tests" disabled>Rerun failed tests</button></div></div>
         <div id="test-summary" class="summary-strip" role="status" aria-live="polite">Choose a suite to start a test run.</div>
         <progress id="test-progress" value="0" max="1" aria-label="Completed test cases"></progress>
         <p id="test-error" class="help"></p>

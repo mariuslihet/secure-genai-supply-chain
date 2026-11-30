@@ -62,3 +62,9 @@ The dashboard now includes a monochrome layout with a text-only name, a shared r
 Five additional controls provide CSV inventory downloads, artifact sorting by path/size/format, format filtering combined with search/status, full-hash clipboard copying, and local page links that restore the selected page and run. CSV files use UTF-8, quote special characters, and prefix spreadsheet-formula filenames with an apostrophe. Local links refer to the same workspace and its recorded run IDs.
 
 The Tests page adds suite execution, live progress, saved SQLite test history, per-case failure diagnostics, and failed-only reruns. Integration coverage in `tests/test_test_runner.py` launches real pytest and Node test subprocesses against fresh temporary projects, verifies exact rerun selection, checks timeouts/shutdown, exercises the HTTP API, and confirms schema migration and concurrent-run blocking.
+
+## Verification and delivery additions
+
+Saved scans export SARIF 2.1.0 and JUnit XML, and saved test runs export JUnit/JSON evidence. The Policy lab previews rules against recorded inventories with audited policy digests and source timestamps. Health checks inspect local runtimes, SQLite, and audit integrity. CLI commands expose all of these operations.
+
+Three GitHub Actions workflows cover the cross-platform test matrix, security analysis, and manually gated draft package releases. Build verification checks archive paths, wheel RECORD hashes, dashboard assets, command entry points, and metadata versions. Installed-wheel smoke tests exercise the app outside the source checkout. Workflow actions use immutable commit pins. Reports, policy previews, package corruption, release inputs, and workflow contracts have dedicated regression tests.

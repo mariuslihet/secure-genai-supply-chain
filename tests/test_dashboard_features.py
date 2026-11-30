@@ -153,7 +153,7 @@ def test_dashboard_navigation_accessibility_and_text_only_brand(dashboard):
     assert parsed.brand_tags == ["br"]
     assert len(parsed.ids) == len(set(parsed.ids))
     assert len(parsed.headings) == 1
-    assert len(parsed.navigation) == 9
+    assert len(parsed.navigation) == 10
     assert sum(button.get("aria-current") == "page" for button in parsed.navigation) == 1
     assert {button["data-view"] for button in parsed.navigation} <= set(parsed.ids)
     assert b'Skip to workspace' in html

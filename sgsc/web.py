@@ -10,6 +10,8 @@ from urllib.parse import parse_qs, urlparse
 from .common import canonical, now, timestamp
 from .engine import Engine, differences
 from .test_runner import TestRunner, TestRunBusy
+from .health import health_check
+from .reports import scan_sarif, scan_junit, test_junit
 
 
 def inventory_csv(run):
@@ -97,24 +99,40 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                     return self.respond(200, data, kind)
                 if path == "/api/info":
                     return self.respond(200, {"root": str(approved), "signed_baseline": baseline is not None})
+                if path == "/api/health":
+                    return self.respond(200, health_check(store))
                 if path == "/api/tests":
                     return self.respond(200, {"runs": runner.history(), "available": runner.availability()})
                 if path.startswith("/api/tests/") and len(path.strip("/").split("/")) == 3:
                     runner.recover()
                     return self.respond(200, store.test_run(path.rsplit("/", 1)[1]))
+                if path.startswith("/api/tests/") and len(path.strip("/").split("/")) == 4:
+                    parts = path.strip("/").split("/")
+                    record = store.test_run(parts[2])
+                    from uuid import UUID
+                    identifier = str(UUID(record["id"]))
+                    if parts[3] == "junit":
+                        return self.respond(200, test_junit(record), "application/xml", f"tests-{identifier}.xml")
+                    if parts[3] == "report":
+                        return self.respond(200, record, filename=f"tests-{identifier}.json")
+                    return self.respond(404, {"error": "Unknown test report"})
                 if path == "/api/runs":
                     return self.respond(200, store.runs())
                 if path.startswith("/api/runs/"):
                     parts = path.strip("/").split("/")
                     if len(parts) == 3:
                         return self.respond(200, store.run(parts[2]))
-                    if len(parts) == 4 and parts[3] in {"manifest", "report", "inventory.csv"}:
+                    if len(parts) == 4 and parts[3] in {"manifest", "report", "inventory.csv", "sarif", "junit"}:
                         run = store.run(parts[2])
                         # Download names are generated from the stored UUID, never URL input.
                         from uuid import UUID
                         run_id = str(UUID(run["id"]))
                         if parts[3] == "inventory.csv":
                             return self.respond(200, inventory_csv(run), "text/csv", f"inventory-{run_id}.csv")
+                        if parts[3] == "sarif":
+                            return self.respond(200, scan_sarif(run), filename=f"scan-{run_id}.sarif")
+                        if parts[3] == "junit":
+                            return self.respond(200, scan_junit(run), "application/xml", f"scan-{run_id}.xml")
                         payload = run["manifest"] if parts[3] == "manifest" else run
                         return self.respond(200, payload, filename=f"{parts[3]}-{run_id}.json")
                     return self.respond(404, {"error": "Unknown run resource"})
@@ -159,6 +177,10 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                     if not isinstance(body, dict) or set(body) - {"suite", "rerun"} or ("suite" in body and "rerun" in body):
                         raise ValueError("Choose a fixed suite or a saved run to rerun")
                     return self.respond(202, runner.start(body.get("suite", "all"), body.get("rerun")))
+                if self.path == "/api/policy-preview":
+                    if not isinstance(body, dict) or set(body) - {"run", "policy", "stage"} or not isinstance(body.get("policy"), dict):
+                        raise ValueError("Provide a saved run, policy object, and optional pipeline stage")
+                    return self.respond(200, engine.preview_policy(body["run"], body["policy"], body.get("stage")))
                 if self.path == "/api/scan":
                     target = Path(body.get("root", str(approved))).resolve(strict=True)
                     if not target.is_relative_to(approved):

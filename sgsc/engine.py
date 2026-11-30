@@ -235,6 +235,16 @@ class Engine:
             raise ValueError("Artifact root and state directory must be separate")
         return root
 
+    def preview_policy(self, identifier, policy, stage=None):
+        original = self.store.run(identifier)
+        stage = stage or original["stage"]
+        traces = evaluate(original["manifest"], policy, stage, self.store.waivers())
+        result = {"source_run": identifier, "source_time": original["time"], "stage": stage,
+                  "mode": "saved_inventory", "policy_digest": digest(policy), "traces": traces,
+                  "status": "blocked" if any(not t["passed"] and not t["waived"] and t["severity"] == "error" for t in traces) else "passed"}
+        self.store.mutate("policy_preview", {"source_run": identifier, "policy_digest": result["policy_digest"], "status": result["status"]})
+        return result
+
     def scan(self, root, stage="ingest", policy=None, baseline=None, bundle=None, chunk_size=1024 * 1024, deterministic=False):
         started = time.perf_counter()
         root = self.check_root(root)

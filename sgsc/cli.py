@@ -74,6 +74,19 @@ def parser():
     sub.add_argument("--policy")
     sub.add_argument("--manifest")
     sub.add_argument("--signature")
+    sub = subs.add_parser("report")
+    sub.add_argument("id")
+    sub.add_argument("--format", choices=("sarif", "junit"), required=True)
+    sub.add_argument("--out", required=True)
+    sub = subs.add_parser("test-report")
+    sub.add_argument("id")
+    sub.add_argument("--out", required=True)
+    sub = subs.add_parser("policy-preview")
+    sub.add_argument("id")
+    sub.add_argument("--policy", required=True)
+    sub.add_argument("--stage", choices=("ingest", "train", "package", "release"))
+    sub = subs.add_parser("doctor")
+    sub.add_argument("--require-tests", action="store_true")
     return command
 
 
@@ -103,6 +116,26 @@ def execute(args):
     store = Store(args.state)
     engine = Engine(store)
     name = args.command
+    if name == "doctor":
+        from .health import health_check
+        result = health_check(store, args.require_tests)
+        return result, 0 if result["status"] == "passed" else 1
+    if name == "policy-preview":
+        result = engine.preview_policy(args.id, load(args.policy), args.stage)
+        return result, 0 if result["status"] == "passed" else 1
+    if name in {"report", "test-report"}:
+        from .reports import scan_sarif, scan_junit, test_junit
+        destination = Path(args.out)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if name == "test-report":
+            destination.write_bytes(test_junit(store.test_run(args.id)))
+        else:
+            run = store.run(args.id)
+            if args.format == "sarif":
+                write(destination, scan_sarif(run))
+            else:
+                destination.write_bytes(scan_junit(run))
+        return {"output": str(destination)}, 0
     if name in {"scan", "gate", "verify", "promote", "hook"}:
         policy = load(args.policy) if args.policy else None
         baseline = load(args.manifest) if args.manifest else None

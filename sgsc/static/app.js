@@ -10,6 +10,7 @@ const pages = {
   overview: ['Overview', 'Verification activity across your local artifact supply chain.'],
   artifacts: ['Artifacts', 'Inspect file integrity, dataset structure, and provenance for the selected run.'],
   gates: ['Policy gates', 'Review evaluated rules, exceptions, and changes against the signed baseline.'],
+  'policy-lab': ['Policy lab', 'Preview policy changes against a saved inventory before applying them to a fresh scan.'],
   comparison: ['Run comparison', 'Track content and metadata changes between recorded inventories.'],
   lineage: ['Lineage', 'Explore the digest references connecting your models, adapters, and datasets.'],
   tests: ['Tests', 'Execute local test suites, inspect failures, and review saved results.'],
@@ -110,7 +111,7 @@ function view(name, focus = true) {
   }
   $('title').textContent = pages[page][0];
   $('page-description').textContent = pages[page][1];
-  $('run-context').hidden = !['overview', 'artifacts', 'gates', 'lineage'].includes(page);
+  $('run-context').hidden = !['overview', 'artifacts', 'gates', 'lineage', 'policy-lab'].includes(page);
   document.title = pages[page][0] + ' · Supply Chain Observatory';
   history.replaceState(null, '', routeHash(page, selected?.id || initialRoute.run));
   if (focus) $('title').focus();
@@ -119,6 +120,11 @@ function view(name, focus = true) {
 
 function renderTestResult(record) {
   selectedTestRun = record;
+  for (const [id, resource] of [['test-export-junit', 'junit'], ['test-export-json', 'report']]) {
+    $(id).href = '/api/tests/' + encodeURIComponent(record.id) + '/' + resource;
+    $(id).setAttribute('download', '');
+    $(id).removeAttribute('aria-disabled');
+  }
   $('test-result-title').textContent = 'Run ' + record.id.slice(0, 8);
   const counts = record.counts;
   $('test-summary').replaceChildren(badge(record.status), document.createTextNode(
@@ -295,13 +301,15 @@ async function selectRun(id) {
   $('run-summary').replaceChildren(badge(record.status), document.createTextNode(
     record.stage + ' · ' + countLabel(record.artifacts.length, 'artifact') + ' · ' + record.duration.toFixed(3) + 's'
   ));
-  for (const [elementId, resource] of [['export-manifest', 'manifest'], ['export-report', 'report'], ['export-csv', 'inventory.csv']]) {
+  for (const [elementId, resource] of [['export-manifest', 'manifest'], ['export-report', 'report'], ['export-csv', 'inventory.csv'], ['export-sarif', 'sarif'], ['export-junit', 'junit']]) {
     const link = $(elementId);
     link.href = '/api/runs/' + encodeURIComponent(record.id) + '/' + resource;
     link.setAttribute('download', '');
     link.removeAttribute('aria-disabled');
   }
   $('artifact-detail').hidden = true;
+  $('preview-summary').textContent = 'Choose a policy for run ' + record.id.slice(0, 8) + ', recorded ' + new Date(record.time).toLocaleString() + '.';
+  $('preview-rows').replaceChildren();
   const previousFormat = $('artifact-format').value;
   $('artifact-format').replaceChildren(new Option('All formats', 'all'));
   const formats = [...new Set(record.artifacts.map(artifact => artifact.format))].sort();
@@ -609,6 +617,45 @@ $('artifact-status').addEventListener('change', renderArtifacts);
 $('artifact-format').addEventListener('change', renderArtifacts);
 $('artifact-sort').addEventListener('change', renderArtifacts);
 $('copy-run-link').addEventListener('click', () => copyText(location.href).then(() => notify('Page and selected-run link copied.')).catch(handleError));
+$('policy-preview-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!selected) return notify('Select a saved scan first.', true);
+  $('preview-button').disabled = true;
+  const sourceId = selected.id;
+  try {
+    const result = await api('/api/policy-preview', {run: sourceId, stage: $('preview-stage').value, policy: JSON.parse($('preview-policy').value)});
+    if (selected?.id !== sourceId) return;
+    $('preview-summary').replaceChildren(badge(result.status), document.createTextNode('Saved inventory from ' + new Date(result.source_time).toLocaleString() + ' · ' + result.stage));
+    $('preview-rows').replaceChildren();
+    for (const trace of result.traces.filter(trace => !trace.passed)) {
+      const row = node('tr');
+      for (const value of [trace.path, trace.rule, badge(traceStatus(trace)), trace.reason]) cell(row, value);
+      $('preview-rows').append(row);
+    }
+    if (!$('preview-rows').children.length) {
+      const row = node('tr');
+      const message = node('td', 'All policy checks passed for the saved inventory.');
+      message.colSpan = 4;
+      row.append(message);
+      $('preview-rows').append(row);
+    }
+  } catch (error) { handleError(error); }
+  finally { $('preview-button').disabled = false; }
+});
+$('check-health').addEventListener('click', async () => {
+  $('check-health').disabled = true;
+  try {
+    const result = await api('/api/health');
+    $('health-summary').textContent = 'Environment check ' + result.status + ' · ' + new Date(result.time).toLocaleString();
+    $('health-checks').replaceChildren();
+    for (const check of result.checks) {
+      const item = node('div', undefined, 'finding');
+      item.append(badge(check.passed ? 'passed' : check.severity === 'warning' ? 'warning' : 'blocked'), node('h3', check.id), node('p', check.detail));
+      $('health-checks').append(item);
+    }
+  } catch (error) { handleError(error); }
+  finally { $('check-health').disabled = false; }
+});
 $('test-form').addEventListener('submit', event => {
   event.preventDefault();
   startTestRun({suite: $('test-suite').value}).catch(handleError);

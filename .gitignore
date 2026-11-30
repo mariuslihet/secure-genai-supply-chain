@@ -4,3 +4,8 @@ __pycache__/
 .sgsc/
 *.egg-info/
 .test-runs/
+build/
+dist/
+reports/
+.coverage*
+htmlcov/

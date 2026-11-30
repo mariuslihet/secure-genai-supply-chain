@@ -157,11 +157,54 @@ The chain makes changes detectable relative to retained state. A filesystem admi
 
 ## Dashboard
 
-The server binds `127.0.0.1` and permits scan roots only inside the directory approved by `serve --root`. It uses bundled HTML/CSS/JavaScript, host validation, a strict content security policy, same-origin checks, and a session token for mutations. The black-and-white interface uses a text-only name, keyboard focus management, responsive layouts, and nine views. These cover scan history, filtered artifact details, policy gates, run comparison, lineage, tests, waivers, audit events, and signing-key trust status. Outcome charts, latency distributions, and format findings come from actual database rows. An empty database starts with empty views.
+The server binds `127.0.0.1` and permits scan roots only inside the directory approved by `serve --root`. It uses bundled HTML/CSS/JavaScript, host validation, a strict content security policy, same-origin checks, and a session token for mutations. The black-and-white interface uses a text-only name, keyboard focus management, responsive layouts, and ten views. These cover scan history, filtered artifact details, policy gates, policy previews, run comparison, lineage, tests, waivers, audit events, and signing-key trust status. Outcome charts, latency distributions, and format findings come from actual database rows. An empty database starts with empty views.
 
 Choose a run from the selector to inspect its artifacts and download its AIBOM or full report. The comparison page checks two stored inventories without rescanning disk. It shows added, removed, modified, and metadata changes. Different chunk sizes are identified explicitly and their offsets are omitted. The audit page paginates actual events and can reverify the chain. The trust-store view displays fingerprints and active, expired, or revoked status.
 
 The local API additionally exposes `GET /api/compare?baseline=<run-id>&current=<run-id>`, `GET /api/runs/<run-id>/manifest`, `GET /api/runs/<run-id>/report`, `GET /api/audit/events?limit=25&offset=0`, and `GET /api/keys`. Audit page sizes are bounded to 1–200 events. Download responses use generated filenames. The key endpoint returns metadata only.
+
+## Reports, policy previews, and health checks
+
+Saved scans can be exported as SARIF 2.1.0 or JUnit XML from the dashboard or CLI. SARIF includes failing/advisory rules, artifact URIs, stable fingerprints, and accepted waiver suppressions. JUnit records blocking checks as failures and waived/advisory checks as skipped cases. Test-run JUnit exports include runner errors and interrupted/incomplete status, alongside individual case diagnostics.
+
+```sh
+python -m sgsc --state ./state report <scan-run-id> --format sarif --out ./reports/scan.sarif
+python -m sgsc --state ./state report <scan-run-id> --format junit --out ./reports/scan.xml
+python -m sgsc --state ./state test-report <test-run-id> --out ./reports/tests.xml
+python -m sgsc --state ./state doctor --require-tests
+python -m sgsc --state ./state policy-preview <scan-run-id> --policy policies/strict.yaml --stage release
+```
+
+The Policy lab evaluates a JSON policy against the selected run's saved inventory. It records the policy digest, source timestamp, current applicable waivers, and preview outcome in the audit log. Preview results preserve the original scan evidence. Run a fresh signed gate to verify files and signatures at the current time.
+
+Environment checks inspect the Python version, required modules, SQLite structure/foreign keys, audit integrity, and test/runtime availability. `doctor` exits nonzero for required failures. `--require-tests` makes unavailable test runtimes blocking. The Audit log page provides the same health check interactively.
+
+The report endpoints are `GET /api/runs/<id>/sarif`, `GET /api/runs/<id>/junit`, `GET /api/tests/<id>/junit`, and `GET /api/tests/<id>/report`. Health is exposed at `GET /api/health`. `POST /api/policy-preview` accepts `run`, a `policy` object, and an optional `stage`, with the existing local request-token protection.
+
+## CI/CD workflows
+
+Three GitHub Actions workflows support the repository's existing GitHub remote.
+
+| Workflow | Checks and outputs |
+| --- | --- |
+| [Cross-platform CI](.github/workflows/ci.yml) | Python 3.12/3.13 on Linux, Windows, and macOS, Node 22/24 dashboard tests, JUnit/coverage artifacts, a signed tamper demonstration, and verified distribution builds. |
+| [Security analysis](.github/workflows/security.yml) | Python/JavaScript CodeQL analysis plus dedicated cryptography, archive, audit, and tamper regression checks. Runs on pull requests, main/master pushes, manual dispatch, and a weekly schedule. |
+| [Gated package release](.github/workflows/release.yml) | Manual dispatch for an existing version tag. Validates the tag against package metadata, runs the reusable CI workflow, and optionally creates a draft GitHub release containing verified packages and checksums. |
+
+CI enforces an 80% combined line/branch coverage threshold. Jobs retain test evidence for 14 days. Package builds run after both the Python matrix and dashboard jobs pass. Verification checks every wheel RECORD hash, archive member paths, package resources, CLI entry point, and package versions, then writes SHA-256 checksums. An installed-wheel smoke test runs the CLI, scanner, health checks, and local dashboard from a temporary directory outside the checkout.
+
+All external actions are pinned to exact commits. Checkout credentials are not persisted. Workflow tokens default to read-only repository contents. CodeQL receives code-scanning write access, and only the optional draft-release job receives release write access. CodeQL requires repository code-scanning support. Release inputs enter shell steps through environment variables. The `publish` input defaults to false. A draft release is created only after an operator explicitly selects it and all gates pass.
+
+Local equivalents for the main checks are below. The build and coverage tools are pinned in `requirements.lock`.
+
+```sh
+python -m pytest -q --cov=sgsc --cov-branch --cov-report=term-missing --cov-fail-under=80
+node --test tests/dashboard.test.mjs
+python -m build --no-isolation
+python scripts/verify_dist.py dist --version 0.1.0
+```
+
+Run `python scripts/smoke_install.py <built-wheel-path>` to exercise a built wheel. `scripts/release_check.py <version-tag>` validates release metadata. GitHub's hosted operating-system matrix and CodeQL require execution on GitHub after the workflow files are pushed. Local workflow validation uses the official [Actionlint tool](https://github.com/rhysd/actionlint). Action configuration follows the official [GitHub Actions repositories](https://github.com/actions) and [CodeQL action documentation](https://github.com/github/codeql-action).
 
 ## Feature map
 
