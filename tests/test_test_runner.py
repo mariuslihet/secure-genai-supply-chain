@@ -176,7 +176,7 @@ def test_schema_upgrade_preserves_artifact_history(test_project):
     assert upgraded.test_runs() == []
     assert upgraded.audit_valid()
     with upgraded.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 def test_stale_running_record_recovers_to_interrupted(test_project):

@@ -12,7 +12,8 @@ from .engine import Engine, differences
 from .test_runner import TestRunner, TestRunBusy
 from .health import health_check
 from .reports import scan_sarif, scan_junit, test_junit
-from .ai import AIService, AIUnavailable, AIBusy
+from .ai import AIService, AIUnavailable, AIBusy, markdown_report
+from .findings import FindingService, findings_csv
 
 
 def inventory_csv(run):
@@ -67,6 +68,7 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
     static = Path(__file__).parent / "static"
     runner = test_runner or TestRunner(store)
     ai = ai_service or AIService(store)
+    findings = FindingService(store)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -105,6 +107,21 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                     return self.respond(200, health_check(store))
                 if path == "/api/ai/status":
                     return self.respond(200, ai.status())
+                if path in {'/api/findings', '/api/findings.csv'}:
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if 'run' not in query or set(query) - {'run', 'baseline', 'state', 'review', 'q'} or any(len(v) != 1 for v in query.values()):
+                        raise ValueError('Choose one scan and valid finding filters')
+                    queue = findings.queue(query['run'][0], query.get('baseline', [None])[0], query.get('state', ['all'])[0],
+                                           query.get('review', ['all'])[0], query.get('q', [''])[0])
+                    if path.endswith('.csv'):
+                        from uuid import UUID
+                        return self.respond(200, findings_csv(queue), 'text/csv', f"findings-{UUID(queue['run'])}.csv")
+                    return self.respond(200, queue)
+                if path == '/api/ai/verify':
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if set(query) != {'run', 'response'} or any(len(v) != 1 for v in query.values()):
+                        raise ValueError('Choose one scan and one AI response')
+                    return self.respond(200, ai.verify_response(query['run'][0], query['response'][0]))
                 if path == "/api/tests":
                     return self.respond(200, {"runs": runner.history(), "available": runner.availability()})
                 if path.startswith("/api/tests/") and len(path.strip("/").split("/")) == 3:
@@ -128,6 +145,17 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                         return self.respond(200, store.run(parts[2]))
                     if len(parts) == 4 and parts[3] == "ai":
                         return self.respond(200, ai.history(parts[2]))
+                    if len(parts) == 5 and parts[3:] == ['ai', 'feedback']:
+                        return self.respond(200, ai.feedback_history(parts[2]))
+                    if len(parts) == 5 and parts[3:] == ['ai', 'evidence']:
+                        query = parse_qs(url.query, keep_blank_values=True)
+                        if set(query) - {'baseline', 'artifact', 'q', 'objective'} or any(len(v) != 1 for v in query.values()):
+                            raise ValueError('Choose at most one baseline and artifact')
+                        return self.respond(200, ai.context(parts[2], query.get('baseline', [None])[0], query.get('artifact', [None])[0], query.get('q', [None])[0], query.get('objective', ['security'])[0]))
+                    if len(parts) == 5 and parts[3:] == ['ai', 'report.md']:
+                        from uuid import UUID
+                        run = store.run(parts[2])
+                        return self.respond(200, markdown_report(run, ai.history(run['id']), ai.feedback_history(run['id'])), 'text/markdown', f"ai-report-{UUID(run['id'])}.md")
                     if len(parts) == 4 and parts[3] in {"manifest", "report", "inventory.csv", "sarif", "junit"}:
                         run = store.run(parts[2])
                         # Download names are generated from the stored UUID, never URL input.
@@ -144,6 +172,9 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                             analyses = [r for r in ai.history(run_id) if r['kind'] == 'analysis']
                             if analyses:
                                 payload['ai_analysis'] = analyses
+                            feedback = ai.feedback_history(run_id)
+                            if feedback:
+                                payload['ai_feedback'] = feedback
                         return self.respond(200, payload, filename=f"{parts[3]}-{run_id}.json")
                     return self.respond(404, {"error": "Unknown run resource"})
                 if path == "/api/compare":
@@ -192,13 +223,31 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                 if length < 0 or length > 65536 or self.headers.get("Content-Type") != "application/json":
                     raise ValueError("Expected bounded JSON request")
                 body = json.loads(self.rfile.read(length))
+                if self.path == '/api/ai/warmup':
+                    if body != {}:
+                        raise ValueError('Model warm-up accepts an empty JSON object')
+                    return self.respond(200, ai.warmup())
+                if self.path == '/api/ai/feedback':
+                    if not isinstance(body, dict) or not {'run', 'response', 'rating'}.issubset(body) or set(body) - {'run', 'response', 'rating', 'note'}:
+                        raise ValueError('Choose a scan, response, rating, and optional note')
+                    return self.respond(200, ai.feedback(body['run'], body['response'], body['rating'], body.get('note', '')))
+                if self.path == '/api/ai/regenerate':
+                    if not isinstance(body, dict) or set(body) != {'run', 'response'} or not all(isinstance(body[key], str) for key in body):
+                        raise ValueError('Choose a saved scan and AI response to regenerate')
+                    return self.respond(200, ai.regenerate(body['run'], body['response']))
+                if self.path == '/api/findings/review':
+                    if not isinstance(body, dict) or not {'run', 'findings', 'status'}.issubset(body) or set(body) - {'run', 'findings', 'status', 'owner', 'note'}:
+                        raise ValueError('Provide a scan, finding fingerprints, status, and optional owner/note')
+                    return self.respond(200, findings.update(body['run'], body['findings'], body['status'], body.get('owner'), body.get('note')))
                 if self.path in {"/api/ai/analyze", "/api/ai/chat"}:
-                    allowed = {"run", "question"} if self.path.endswith('/chat') else {"run"}
-                    if not isinstance(body, dict) or set(body) != allowed or not isinstance(body.get('run'), str):
+                    required = {"run", "question"} if self.path.endswith('/chat') else {"run"}
+                    allowed = required | {'baseline', 'artifact', 'conversation', 'structured', 'objective'}
+                    if not isinstance(body, dict) or not required.issubset(body) or set(body) - allowed or not isinstance(body.get('run'), str):
                         raise ValueError('Provide a saved run and, for chat, a question')
                     if self.path.endswith('/chat') and not isinstance(body['question'], str):
                         raise ValueError('Provide a chat question')
-                    return self.respond(200, ai.generate(body['run'], body.get('question')))
+                    return self.respond(200, ai.generate(body['run'], body.get('question'), body.get('baseline'), body.get('artifact'),
+                                                        body.get('conversation', 'default'), body.get('structured', False), objective=body.get('objective', 'security')))
                 if self.path == "/api/tests":
                     if not isinstance(body, dict) or set(body) - {"suite", "rerun"} or ("suite" in body and "rerun" in body):
                         raise ValueError("Choose a fixed suite or a saved run to rerun")

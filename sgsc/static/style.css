@@ -225,3 +225,23 @@ pre { max-height: 450px; background: #f7f7f7; border: 1px solid #e2e2e2; border-
 .ai-question { font-weight: 600; }
 #ai-question { display: block; width: 100%; margin: 10px 0 16px; }
 #ai-chat-form { margin-top: 20px; }
+.ai-scope { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 20px 0; }
+.ai-scope label { flex: 1 1 220px; min-width: 0; }
+.ai-scope select { width: 100%; }
+#ai-evidence-content { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.finding-filters { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+.finding-filters label { flex: 1 1 170px; min-width: 0; }
+.finding-filters select, .finding-filters input { width: 100%; }
+.finding-review-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; align-items: end; margin: 20px 0; }
+.finding-review-form textarea { width: 100%; }
+#finding-rows td { vertical-align: top; }
+#finding-rows code { display: block; overflow-wrap: anywhere; white-space: normal; }
+.ai-chat-options, .ai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 16px 0; }
+.ai-chat-options label:first-child { flex: 1 1 220px; }
+.ai-chat-options select { width: 100%; }
+.ai-message h4 { font-size: 13px; margin: 18px 0 8px; }
+.ai-message pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; }
+.ai-quality-warning { border-left: 3px solid #222; background: #f3f3f3; padding: 14px 18px; margin: 14px 0; }
+.ai-quality-warning p { margin: 6px 0 0; }
+.ai-feedback-form { display: grid; gap: 12px; margin: 14px 0; }
+.ai-feedback-form textarea, .ai-feedback-form select { width: 100%; }

@@ -89,10 +89,53 @@ def parser():
     sub.add_argument("--require-tests", action="store_true")
     sub = subs.add_parser("analyze", help="Generate fresh local AI analysis for a saved scan")
     sub.add_argument("id")
+    sub.add_argument('--baseline')
+    sub.add_argument('--artifact')
+    sub.add_argument('--structured', action='store_true')
+    sub.add_argument('--objective', choices=('security', 'data_quality', 'release_readiness', 'remediation'), default='security')
     sub = subs.add_parser("chat", help="Ask the local AI about a saved scan")
     sub.add_argument("id")
     sub.add_argument("question")
+    sub.add_argument('--baseline')
+    sub.add_argument('--artifact')
+    sub.add_argument('--structured', action='store_true')
+    sub.add_argument('--objective', choices=('security', 'data_quality', 'release_readiness', 'remediation'), default='security')
+    sub.add_argument('--conversation', default='default')
+    sub = subs.add_parser('ai-regenerate', help='Generate a fresh answer for an intact saved AI response')
+    sub.add_argument('id')
+    sub.add_argument('response')
     subs.add_parser("ai-status")
+    subs.add_parser('ai-warmup')
+    sub = subs.add_parser('ai-feedback')
+    sub.add_argument('id')
+    sub.add_argument('response')
+    sub.add_argument('--rating', choices=('helpful', 'needs_review', 'incorrect'), required=True)
+    sub.add_argument('--note', default='')
+    sub = subs.add_parser('ai-evidence', help='Show the bounded evidence provided to the model')
+    sub.add_argument('id')
+    sub.add_argument('--baseline')
+    sub.add_argument('--artifact')
+    sub.add_argument('--question')
+    sub.add_argument('--objective', choices=('security', 'data_quality', 'release_readiness', 'remediation'), default='security')
+    sub = subs.add_parser('ai-report', help='Export saved AI analyses and conversations as Markdown')
+    sub.add_argument('id')
+    sub.add_argument('--out', required=True)
+    sub = subs.add_parser('ai-verify', help='Verify an AI response against its audited content digest')
+    sub.add_argument('id')
+    sub.add_argument('response')
+    sub = subs.add_parser('findings', help='List, filter, compare, or export saved scan findings')
+    sub.add_argument('id')
+    sub.add_argument('--baseline')
+    sub.add_argument('--finding-state', choices=('all', 'blocking', 'advisory', 'waived'), default='all')
+    sub.add_argument('--review', choices=('all', 'open', 'in_progress', 'reviewed'), default='all')
+    sub.add_argument('--search', default='')
+    sub.add_argument('--csv')
+    sub = subs.add_parser('review-findings', help='Record audited review status for 1–50 exact findings')
+    sub.add_argument('id')
+    sub.add_argument('--finding', action='append', required=True)
+    sub.add_argument('--status', choices=('open', 'in_progress', 'reviewed'), required=True)
+    sub.add_argument('--owner')
+    sub.add_argument('--note')
     return command
 
 
@@ -122,13 +165,43 @@ def execute(args):
     store = Store(args.state)
     engine = Engine(store)
     name = args.command
-    if name in {"analyze", "chat", "ai-status"}:
+    if name in {'findings', 'review-findings'}:
+        from .findings import FindingService, findings_csv
+        service = FindingService(store)
+        if name == 'review-findings':
+            return service.update(args.id, args.finding, args.status, args.owner, args.note), 0
+        result = service.queue(args.id, args.baseline, args.finding_state, args.review, args.search)
+        if args.csv:
+            destination = Path(args.csv)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(findings_csv(result))
+            return {'output': str(destination), 'summary': result['summary']}, 0
+        return result, 0
+    if name in {"analyze", "chat", "ai-status", 'ai-evidence', 'ai-report', 'ai-verify', 'ai-regenerate', 'ai-warmup', 'ai-feedback'}:
         from .ai import AIService
         service = AIService(store)
         if name == "ai-status":
             result = service.status()
             return result, 0 if result['ready'] else 1
-        return service.generate(args.id, args.question if name == 'chat' else None), 0
+        if name == 'ai-warmup':
+            return service.warmup(), 0
+        if name == 'ai-feedback':
+            return service.feedback(args.id, args.response, args.rating, args.note), 0
+        if name == 'ai-evidence':
+            return service.context(args.id, args.baseline, args.artifact, args.question, args.objective), 0
+        if name == 'ai-regenerate':
+            return service.regenerate(args.id, args.response), 0
+        if name == 'ai-verify':
+            result = service.verify_response(args.id, args.response)
+            return result, 0 if result['status'] == 'verified' else 1
+        if name == 'ai-report':
+            from .ai import markdown_report
+            destination = Path(args.out)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(markdown_report(store.run(args.id), service.history(args.id), service.feedback_history(args.id)))
+            return {'output': str(destination)}, 0
+        return service.generate(args.id, args.question if name == 'chat' else None, args.baseline, args.artifact,
+                                args.conversation if name == 'chat' else 'default', args.structured, objective=args.objective), 0
     if name == "doctor":
         from .health import health_check
         result = health_check(store, args.require_tests)

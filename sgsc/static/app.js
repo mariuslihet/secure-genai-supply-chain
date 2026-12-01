@@ -11,6 +11,7 @@ const pages = {
   overview: ['Overview', 'Verification activity across your local artifact supply chain.'],
   artifacts: ['Artifacts', 'Inspect file integrity, dataset structure, and provenance for the selected run.'],
   gates: ['Policy gates', 'Review evaluated rules, exceptions, and changes against the signed baseline.'],
+  findings: ['Findings', 'Prioritize recorded findings, assign review work, and track changes between scans.'],
   'policy-lab': ['Policy lab', 'Preview policy changes against a saved inventory before applying them to a fresh scan.'],
   comparison: ['Run comparison', 'Track content and metadata changes between recorded inventories.'],
   lineage: ['Lineage', 'Explore the digest references connecting your models, adapters, and datasets.'],
@@ -112,12 +113,13 @@ function view(name, focus = true) {
   }
   $('title').textContent = pages[page][0];
   $('page-description').textContent = pages[page][1];
-  $('run-context').hidden = !['overview', 'artifacts', 'gates', 'lineage', 'policy-lab', 'ai'].includes(page);
+  $('run-context').hidden = !['overview', 'artifacts', 'gates', 'lineage', 'policy-lab', 'ai', 'findings'].includes(page);
   document.title = pages[page][0] + ' · Supply Chain Observatory';
   history.replaceState(null, '', routeHash(page, selected?.id || initialRoute.run));
   if (focus) $('title').focus();
   if (page === 'tests') loadTestHistory().catch(handleError);
   if (page === 'ai' && selected) loadAI(selected.id).catch(handleError);
+  if (page === 'findings') loadFindingQueue().catch(handleError);
 }
 
 function renderTestResult(record) {
@@ -298,6 +300,9 @@ async function selectRun(id) {
   }
   if (version !== selectionVersion) return false;
   selected = record;
+  fillAIScope();
+  fillFindingBaseline();
+  if (currentPage === 'findings') loadFindingQueue().catch(handleError);
   loadAI(record.id).catch(handleError);
   history.replaceState(null, '', routeHash(currentPage, record.id));
   $('run-select').value = record.id;
@@ -584,6 +589,8 @@ async function refresh() {
     fillRunOptions($('run-select'), selected?.id);
     fillRunOptions($('compare-baseline'), $('compare-baseline').value || runs[1]?.id);
     fillRunOptions($('compare-current'), $('compare-current').value || runs[0]?.id);
+    if (selected) fillAIScope();
+    fillFindingBaseline();
     $('compare-button').disabled = !runs.length;
     renderMetrics(metrics);
     renderHistory();
@@ -592,6 +599,7 @@ async function refresh() {
     renderIntegrity(integrity);
     renderKeys(keys);
     const operations = [loadAudit()];
+    if (selected && currentPage === 'findings') operations.push(loadFindingQueue());
     if (selected) operations.push(loadAI(selected.id));
     if (!selected && runs.length) {
       const preferred = runs.find(run => run.id === initialRoute.run) || runs[0];
@@ -603,42 +611,283 @@ async function refresh() {
   }
 }
 
+let findingVersion = 0;
+let findingSearchTimer = null;
+function fillFindingBaseline() {
+  const previous = $('finding-baseline').value;
+  $('finding-baseline').replaceChildren(new Option('No comparison', ''));
+  for (const run of runs.filter(run => run.id !== selected?.id)) $('finding-baseline').append(new Option(runLabel(run), run.id));
+  if ([...$('finding-baseline').options].some(o => o.value === previous)) $('finding-baseline').value = previous;
+}
+function findingQuery() {
+  const query = {run: selected.id, state: $('finding-state').value, review: $('finding-review').value, q: $('finding-search').value};
+  if ($('finding-baseline').value) query.baseline = $('finding-baseline').value;
+  return new URLSearchParams(query);
+}
+async function loadFindingQueue() {
+  const version = ++findingVersion;
+  if (!selected) return;
+  const sourceId = selected.id;
+  const query = findingQuery();
+  const queue = await api('/api/findings?' + query);
+  if (version !== findingVersion || selected?.id !== sourceId) return;
+  $('finding-rows').replaceChildren();
+  $('finding-summary').textContent = 'Showing ' + queue.findings.length + ' of ' + queue.summary.total +
+    ' findings · ' + (queue.summary.states.blocking || 0) + ' blocking · ' + (queue.summary.reviews.reviewed || 0) + ' reviewed' +
+    (queue.baseline ? ' · ' + (queue.summary.changes.new || 0) + ' new · ' + (queue.summary.changes.changed || 0) + ' changed · ' + queue.summary.resolved + ' resolved' : '') +
+    (queue.baseline && (queue.same_policy === false || queue.baseline_stage !== queue.stage) ? ' · Policies or stages differ; absent checks may reflect different rules.' : '') +
+    (queue.same_root === false ? ' · Baseline and current scan have different roots.' : '');
+  for (const finding of queue.findings) {
+    const row = node('tr');
+    const checkbox = node('input');
+    checkbox.type = 'checkbox';
+    checkbox.value = finding.fingerprint;
+    checkbox.setAttribute('aria-label', 'Select ' + finding.path + ' · ' + finding.rule);
+    const identity = node('div');
+    identity.append(node('strong', finding.path), node('p', finding.rule, 'help'));
+    const review = node('div');
+    review.append(node('strong', finding.review.status.replace('_', ' ')), node('p', finding.review.owner || 'Unassigned', 'help'));
+    if (finding.review.note) review.append(node('p', finding.review.note, 'help'));
+    const details = node('details');
+    details.append(node('summary', 'Inspect finding'), node('p', finding.reason));
+    if (finding.sha256) details.append(node('code', finding.sha256));
+    const ask = node('button', 'Ask AI', 'text-button');
+    ask.type = 'button';
+    ask.addEventListener('click', () => {
+      $('ai-objective').value = 'security';
+      $('ai-structured').disabled = false;
+      $('ai-artifact').value = (selected?.artifacts || []).some(a => a.path === finding.path) ? finding.path : '';
+      $('ai-baseline').value = $('finding-baseline').value;
+      $('ai-question').value = 'Explain the ' + finding.rule + ' finding for ' + finding.path + ' and suggest review steps based on the scan evidence.';
+      view('ai');
+      $('ai-question').focus();
+    });
+    details.append(ask);
+    for (const value of [checkbox, 'P' + finding.priority, identity, finding.state, finding.change || '—', review, details]) cell(row, value);
+    $('finding-rows').append(row);
+  }
+  if (!queue.findings.length) {
+    const row = node('tr');
+    const message = node('td', 'No findings match these filters.');
+    message.colSpan = 7;
+    row.append(message);
+    $('finding-rows').append(row);
+  }
+  $('finding-apply').disabled = !queue.findings.length;
+  $('finding-export').href = '/api/findings.csv?' + query;
+  $('finding-export').setAttribute('download', '');
+  $('finding-export').removeAttribute('aria-disabled');
+  $('finding-resolved').replaceChildren();
+  for (const finding of queue.resolved) $('finding-resolved').append(node('li', finding.path + ' · ' + finding.rule));
+  $('finding-resolved-title').textContent = queue.resolved.length + ' findings absent from the current scan';
+  $('finding-resolved-panel').hidden = !queue.resolved.length;
+}
+for (const id of ['finding-baseline', 'finding-state', 'finding-review']) $(id).addEventListener('change', () => loadFindingQueue().catch(handleError));
+$('finding-search').addEventListener('input', () => {
+  ++findingVersion;
+  clearTimeout(findingSearchTimer);
+  findingSearchTimer = setTimeout(() => loadFindingQueue().catch(handleError), 200);
+});
+$('finding-select-all').addEventListener('click', () => {
+  const boxes = [...$('finding-rows').querySelectorAll('input[type="checkbox"]')];
+  const select = boxes.some(box => !box.checked);
+  boxes.forEach((box, index) => { box.checked = select && index < 50; });
+});
+$('finding-review-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!selected) return notify('Select a scan first.', true);
+  const fingerprints = [...$('finding-rows').querySelectorAll('input:checked')].map(box => box.value);
+  if (!fingerprints.length || fingerprints.length > 50) return notify('Select 1–50 findings to update.', true);
+  $('finding-apply').disabled = true;
+  try {
+    await api('/api/findings/review', {run: selected.id, findings: fingerprints, status: $('finding-new-status').value,
+      owner: $('finding-owner').value.trim() || undefined, note: $('finding-note').value.trim() || undefined});
+    await loadFindingQueue();
+    notify('Review work saved. The recorded security verdict is unchanged.');
+  } catch (error) { handleError(error); }
+  finally { $('finding-apply').disabled = false; }
+});
+
 let aiBusy = false;
 let aiLoadVersion = 0;
+function fillAIScope() {
+  const baseline = $('ai-baseline').value;
+  const artifact = $('ai-artifact').value;
+  $('ai-baseline').replaceChildren(new Option('No comparison', ''));
+  for (const run of runs.filter(run => run.id !== selected?.id)) $('ai-baseline').append(new Option(runLabel(run), run.id));
+  if ([...$('ai-baseline').options].some(o => o.value === baseline)) $('ai-baseline').value = baseline;
+  $('ai-artifact').replaceChildren(new Option('Whole scan', ''));
+  for (const item of selected?.artifacts || []) $('ai-artifact').append(new Option(item.path, item.path));
+  if ((selected?.artifacts || []).some(a => a.path === artifact)) $('ai-artifact').value = artifact;
+  $('ai-evidence-panel').hidden = true;
+  $('ai-evidence-content').textContent = '';
+  if (selected) {
+    $('ai-export').href = '/api/runs/' + encodeURIComponent(selected.id) + '/ai/report.md';
+    $('ai-export').setAttribute('download', '');
+    $('ai-export').removeAttribute('aria-disabled');
+  }
+}
+function aiScope() {
+  const scope = {};
+  if ($('ai-baseline').value) scope.baseline = $('ai-baseline').value;
+  if ($('ai-artifact').value) scope.artifact = $('ai-artifact').value;
+  scope.objective = $('ai-objective').value;
+  return scope;
+}
+const conversationMemory = new Map();
+function conversationKey() {
+  return 'sgsc.ai.conversation.' + JSON.stringify([selected?.id, aiScope().baseline || '', aiScope().artifact || '', aiScope().objective]);
+}
+function currentConversation() {
+  const key = conversationKey();
+  try { return localStorage.getItem(key) || conversationMemory.get(key) || 'default'; }
+  catch { return conversationMemory.get(key) || 'default'; }
+}
+function chooseConversation(value) {
+  const key = conversationKey();
+  conversationMemory.set(key, value);
+  try { localStorage.setItem(key, value); } catch { /* The in-memory selection still works. */ }
+}
 async function loadAI(runId) {
   const version = ++aiLoadVersion;
   $('ai-analyses').replaceChildren(node('p', 'Loading saved analyses…', 'help'));
   $('ai-chat').replaceChildren();
-  const [records, status] = await Promise.all([api('/api/runs/' + encodeURIComponent(runId) + '/ai'), api('/api/ai/status')]);
+  const [records, status, feedback] = await Promise.all([api('/api/runs/' + encodeURIComponent(runId) + '/ai'), api('/api/ai/status'), api('/api/runs/' + encodeURIComponent(runId) + '/ai/feedback')]);
   if (version !== aiLoadVersion || selected?.id !== runId) return;
-  $('ai-status').textContent = status.model + ' · ' + status.message;
-  $('ai-analyze').disabled = aiBusy || !status.ready;
-  $('ai-send').disabled = aiBusy || !status.ready;
+  $('ai-status').textContent = status.model + ' · ' + status.message +
+    (status.loaded === true ? ' Model loaded.' : status.loaded === false ? ' Model not loaded yet; warm it or start a request.' : '') +
+    (status.model_vram_bytes !== null && status.model_vram_bytes !== undefined ? ' Model VRAM: ' + formatBytes(status.model_vram_bytes) + '.' : '') +
+    (status.busy ? ' Another request is running; refresh when it finishes.' : '');
+  $('ai-analyze').disabled = aiBusy || status.busy || !status.ready;
+  $('ai-send').disabled = aiBusy || status.busy || !status.ready;
+  $('ai-warmup').disabled = aiBusy || status.busy;
   $('ai-analyses').replaceChildren();
-  for (const record of records) {
+  const scope = aiScope();
+  const scoped = records.filter(record => (record.baseline || '') === (scope.baseline || '') && (record.artifact || '') === (scope.artifact || '')
+    && (record.objective || 'security') === scope.objective);
+  const conversation = currentConversation();
+  const conversations = new Set(['default', conversation, ...scoped.filter(r => r.kind === 'chat').map(r => r.conversation || 'default')]);
+  $('ai-conversation').replaceChildren();
+  for (const id of conversations) $('ai-conversation').append(new Option(id === 'default' ? 'Original conversation' : 'Conversation ' + id.slice(0, 8), id));
+  $('ai-conversation').value = conversation;
+  const visible = scoped.filter(record => record.kind === 'analysis' || (record.conversation || 'default') === conversation);
+  for (const record of visible) {
     const article = node('article', undefined, 'ai-message');
     article.append(node('h3', record.kind === 'analysis' ? 'Generated analysis' : 'You asked'),
       node('p', record.model + ' · ' + new Date(record.created).toLocaleString(), 'help'));
+    if (record.quality?.warnings?.length) {
+      const warning = node('div', undefined, 'ai-quality-warning');
+      warning.append(node('strong', 'Review these model claims'));
+      for (const text of record.quality.warnings) warning.append(node('p', text));
+      article.append(warning);
+    }
     if (record.question) article.append(node('p', record.question, 'ai-question'));
-    article.append(node('p', record.answer, 'ai-answer'));
+    if (record.insights) {
+      for (const [section, title] of [['observations', 'Observations'], ['recommendations', 'Recommendations']]) {
+        article.append(node('h4', section === 'recommendations' && record.objective === 'remediation' ? 'Remediation steps' : title));
+        const list = node('ul', undefined, 'ai-answer');
+        for (const claim of record.insights[section]) {
+          const item = node('li', claim.text + ' ' + claim.sources.map(ref => '[' + ref + ']').join(' '));
+          if (claim.verification) item.append(node('p', 'Verify after remediation: ' + claim.verification, 'help'));
+          list.append(item);
+        }
+        article.append(list);
+      }
+      article.append(node('h4', 'Limitations'));
+      const limits = node('ul');
+      for (const text of record.insights.limitations) limits.append(node('li', text));
+      article.append(limits);
+    } else article.append(node('p', record.answer, 'ai-answer'));
+    if (record.quality) article.append(node('p', record.quality.has_references
+      ? record.quality.references_valid ? 'Source references match saved evidence. Review the interpretation before acting.' : 'Some source references do not match saved evidence.'
+      : 'This response does not cite evidence references.', 'help'));
+    if (record.performance) article.append(node('p', record.performance.seconds + 's' +
+      (record.performance.output_tokens === null ? '' : ' · ' + record.performance.output_tokens + ' output tokens'), 'help'));
+    if (record.references && Object.keys(record.references).length) {
+      const citations = node('details');
+      citations.append(node('summary', 'Referenced evidence'), node('pre', JSON.stringify(record.references, null, 2)));
+      article.append(citations);
+    }
+    const actions = node('div', undefined, 'ai-actions');
+    const copy = node('button', 'Copy answer', 'text-button');
+    copy.type = 'button';
+    copy.addEventListener('click', () => copyText(record.answer).then(() => notify('AI answer copied.')).catch(handleError));
+    const regenerate = node('button', 'Regenerate answer', 'secondary ai-regenerate');
+    regenerate.type = 'button';
+    regenerate.disabled = aiBusy || status.busy;
+    regenerate.addEventListener('click', () => generateAI(record.kind === 'chat', record.id));
+    actions.append(copy, regenerate);
+    article.append(actions);
+    const verify = node('button', 'Verify saved response', 'secondary');
+    verify.type = 'button';
+    verify.addEventListener('click', async () => {
+      verify.disabled = true;
+      try {
+        const result = await api('/api/ai/verify?' + new URLSearchParams({run: runId, response: record.id}));
+        verify.textContent = result.status === 'verified' ? 'Integrity verified' : result.status === 'legacy_unbound' ? 'Older response: content was not audit-bound' : 'Integrity mismatch';
+      } catch (error) { handleError(error); }
+      finally { verify.disabled = false; }
+    });
+    article.append(verify);
+    if (record.evidence) {
+      const details = node('details');
+      details.append(node('summary', 'Recorded model evidence'), node('pre', JSON.stringify(record.evidence, null, 2)));
+      article.append(details);
+    }
+    const feedbackPanel = node('details');
+    feedbackPanel.append(node('summary', 'Answer feedback' + (feedback[record.id] ? ' · ' + feedback[record.id].rating.replace('_', ' ') : '')));
+    const form = node('form', undefined, 'ai-feedback-form');
+    const ratingLabel = node('label', 'Rating');
+    const rating = node('select');
+    for (const [value, label] of [['', 'Choose feedback'], ['helpful', 'Helpful'], ['needs_review', 'Needs review'], ['incorrect', 'Incorrect']]) rating.append(new Option(label, value));
+    rating.value = feedback[record.id]?.rating || '';
+    rating.required = true;
+    ratingLabel.append(rating);
+    const noteLabel = node('label', 'Optional feedback note');
+    const note = node('textarea');
+    note.maxLength = 1000;
+    note.rows = 2;
+    note.value = feedback[record.id]?.note || '';
+    noteLabel.append(note);
+    const saveFeedback = node('button', 'Save feedback', 'secondary');
+    saveFeedback.type = 'submit';
+    form.append(ratingLabel, noteLabel, saveFeedback, node('p', 'Responses marked incorrect are excluded from future conversation context. The original remains in history.', 'help'));
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      saveFeedback.disabled = true;
+      try {
+        await api('/api/ai/feedback', {run: runId, response: record.id, rating: rating.value, note: note.value});
+        if (selected?.id === runId) await loadAI(runId);
+        notify('Feedback saved. Historical AI answers are preserved.');
+      } catch (error) { handleError(error); }
+      finally { saveFeedback.disabled = false; }
+    });
+    feedbackPanel.append(form);
+    article.append(feedbackPanel);
     if (record.finish_reason === 'length') article.append(node('p', 'Response reached the generation limit. Ask a focused follow-up.', 'help'));
     (record.kind === 'analysis' ? $('ai-analyses') : $('ai-chat')).append(article);
   }
-  if (!$('ai-analyses').children.length) $('ai-analyses').append(node('p', 'No generated analysis yet. Generate one for this scan.', 'help'));
+  if (!$('ai-analyses').children.length) $('ai-analyses').append(node('p', 'No generated analysis for the selected scope and objective yet.', 'help'));
 }
 
-async function generateAI(chat) {
+async function generateAI(chat, regenerationId = null) {
   if (!selected || aiBusy) return notify('Select a scan and wait for any active answer.', true);
   const runId = selected.id;
   const question = $('ai-question').value.trim();
-  if (chat && !question) return;
+  const conversation = currentConversation();
+  const scope = aiScope();
+  if (chat && !question && !regenerationId) return;
   aiBusy = true;
   $('ai-analyze').disabled = true;
   $('ai-send').disabled = true;
+  document.querySelectorAll('.ai-regenerate').forEach(button => { button.disabled = true; });
   $('ai-progress').textContent = 'The local model is reading scan evidence and generating an answer…';
   try {
-    await api(chat ? '/api/ai/chat' : '/api/ai/analyze', chat ? {run: runId, question} : {run: runId});
-    if (selected?.id === runId && chat) $('ai-question').value = '';
+    await api(regenerationId ? '/api/ai/regenerate' : chat ? '/api/ai/chat' : '/api/ai/analyze', regenerationId
+      ? {run: runId, response: regenerationId}
+      : {...(chat ? {run: runId, question} : {run: runId}), ...scope, conversation, structured: $('ai-structured').checked});
+    if (selected?.id === runId && chat && !regenerationId && conversation === currentConversation()
+        && JSON.stringify(scope) === JSON.stringify(aiScope()) && $('ai-question').value.trim() === question) $('ai-question').value = '';
     notify('AI response saved for scan ' + runId.slice(0, 8) + '.');
   } catch (error) { handleError(error); }
   finally {
@@ -648,7 +897,55 @@ async function generateAI(chat) {
   }
 }
 $('ai-analyze').addEventListener('click', () => generateAI(false));
+$('ai-warmup').addEventListener('click', async () => {
+  if (aiBusy) return;
+  aiBusy = true;
+  $('ai-warmup').disabled = true;
+  $('ai-analyze').disabled = true;
+  $('ai-send').disabled = true;
+  $('ai-progress').textContent = 'Loading the local model into memory…';
+  try {
+    const result = await api('/api/ai/warmup', {});
+    notify('Model warm-up finished in ' + result.seconds + 's.');
+  } catch (error) { handleError(error); }
+  finally {
+    aiBusy = false;
+    $('ai-progress').textContent = '';
+    if (selected) await loadAI(selected.id).catch(handleError);
+    else $('ai-warmup').disabled = false;
+  }
+});
 $('ai-chat-form').addEventListener('submit', event => { event.preventDefault(); generateAI(true); });
+$('ai-new-conversation').addEventListener('click', () => {
+  if (!selected) return notify('Select a scan first.', true);
+  chooseConversation(crypto.randomUUID());
+  $('ai-question').value = '';
+  loadAI(selected.id).catch(handleError);
+});
+$('ai-conversation').addEventListener('change', () => {
+  chooseConversation($('ai-conversation').value);
+  $('ai-question').value = '';
+  if (selected) loadAI(selected.id).catch(handleError);
+});
+for (const id of ['ai-baseline', 'ai-artifact', 'ai-objective']) $(id).addEventListener('change', () => {
+  $('ai-structured').disabled = $('ai-objective').value === 'remediation';
+  if ($('ai-structured').disabled) $('ai-structured').checked = true;
+  $('ai-evidence-panel').hidden = true;
+  if (selected) loadAI(selected.id).catch(handleError);
+});
+$('ai-evidence-button').addEventListener('click', async () => {
+  if (!selected) return notify('Select a saved scan first.', true);
+  const sourceId = selected.id;
+  const scope = aiScope();
+  const question = $('ai-question').value.trim();
+  try {
+    const context = await api('/api/runs/' + encodeURIComponent(sourceId) + '/ai/evidence?' + new URLSearchParams({...scope, ...(question ? {q: question} : {})}));
+    if (selected?.id !== sourceId || JSON.stringify(scope) !== JSON.stringify(aiScope()) || question !== $('ai-question').value.trim()) return;
+    $('ai-evidence-content').textContent = JSON.stringify(context, null, 2);
+    $('ai-evidence-panel').hidden = false;
+    $('ai-evidence-panel').open = true;
+  } catch (error) { handleError(error); }
+});
 
 document.querySelectorAll('nav button').forEach(button => {
   button.addEventListener('click', () => view(button.dataset.view));

@@ -150,7 +150,7 @@ The chain makes changes detectable relative to retained state. A filesystem admi
 
 ## Dashboard
 
-The server binds `127.0.0.1` and permits scan roots only inside the directory approved by `serve --root`. It uses bundled HTML/CSS/JavaScript, host validation, a strict content security policy, same-origin checks, and a session token for mutations. The black-and-white interface uses a text-only name, keyboard focus management, responsive layouts, and eleven views. These cover scan history, filtered artifact details, policy gates, policy previews, AI analysis and chat, run comparison, lineage, tests, waivers, audit events, and signing-key trust status. Outcome charts, latency distributions, and format findings come from actual database rows. An empty database starts with empty views.
+The server binds `127.0.0.1` and permits scan roots only inside the directory approved by `serve --root`. It uses bundled HTML/CSS/JavaScript, host validation, a strict content security policy, same-origin checks, and a session token for mutations. The black-and-white interface uses a text-only name, keyboard focus management, responsive layouts, and twelve views. These cover scan history, filtered artifact details, policy gates, finding reviews, policy previews, AI analysis and chat, run comparison, lineage, tests, waivers, audit events, and signing-key trust status. Outcome charts, latency distributions, and format findings come from actual database rows. An empty database starts with empty views.
 
 Choose a run from the selector to inspect its artifacts and download its AIBOM or full report. The comparison page checks two stored inventories without rescanning disk. It shows added, removed, modified, and metadata changes. Different chunk sizes are identified explicitly and their offsets are omitted. The audit page paginates actual events and can reverify the chain. The trust-store view displays fingerprints and active, expired, or revoked status.
 
@@ -173,6 +173,27 @@ The Policy lab evaluates a JSON policy against the selected run's saved inventor
 Environment checks inspect the Python version, required modules, SQLite structure/foreign keys, audit integrity, and test/runtime availability. `doctor` exits nonzero for required failures. `--require-tests` makes unavailable test runtimes blocking. The Audit log page provides the same health check interactively.
 
 The report endpoints are `GET /api/runs/<id>/sarif`, `GET /api/runs/<id>/junit`, `GET /api/tests/<id>/junit`, and `GET /api/tests/<id>/report`. Health is exposed at `GET /api/health`. `POST /api/policy-preview` accepts `run`, a `policy` object, and an optional `stage`, with the existing local request-token protection.
+
+## Finding triage and review
+
+Open **Findings** for a saved scan to see failed and waived checks in priority order. P0 contains blocking protected integrity checks, P1 other blockers, P2 advisory checks, and P3 waived findings. Filter by finding state or review status, and search paths, rules, digests, reasons, owners, or notes. Counts describe the full saved scan; the table and CSV reflect active filters.
+
+Select a baseline to classify current findings as new, changed, or persistent and list checks absent from the current scan. A changed artifact digest, severity, or finding state counts as changed. Different roots, policies, and pipeline stages are identified. An absent check may reflect a changed policy or scope and is not proof that the underlying issue was fixed.
+
+Assign an owner and review note, then set selected findings to **Open**, **In progress**, or **Reviewed**. Up to 50 findings can be updated atomically. Blank owner/note fields in the dashboard preserve existing values. CLI/API callers can explicitly send empty strings to clear them. Review data persists in SQLite and each update enters the audit chain. Review status never changes scan evidence, waivers, or gate verdicts.
+
+A review carries forward only when root, path, artifact SHA-256, policy digest, rule, severity, and finding state remain identical. Changed bytes, policies, or waiver states start with an open review. Checks without an artifact digest are bound to one scan. **Ask AI** prefills a scan-grounded question and selects the relevant artifact; you choose when to submit it.
+
+**Download findings CSV** exports filtered rows with scan/baseline IDs, recorded verdict, finding fingerprint, priority, rule, digest, review status, owner, note, and reason. Spreadsheet formula prefixes are escaped in text cells.
+
+```sh
+python -m sgsc --state ./state findings <scan-run-id> --baseline <baseline-run-id>
+python -m sgsc --state ./state findings <scan-run-id> --review open --finding-state blocking
+python -m sgsc --state ./state findings <scan-run-id> --search "owner-or-path" --csv ./reports/findings.csv
+python -m sgsc --state ./state review-findings <scan-run-id> --finding <fingerprint> --status in_progress --owner "Reviewer" --note "Source review started"
+```
+
+The API exposes `GET /api/findings?run=<id>&baseline=<id>&state=blocking&review=open&q=<search>`, `GET /api/findings.csv` with the same filters, and token-protected `POST /api/findings/review` with `run`, a `findings` array of fingerprints, `status`, and optional `owner`/`note`. Unknown findings, duplicate fingerprints, invalid states, and oversized updates are rejected before any review is changed. Owner and note limits are 80 and 2,000 characters.
 
 ## Local AI analysis and chat
 
@@ -198,6 +219,23 @@ The model receives bounded, redacted metadata: scan ID and timestamp, verdict, f
 
 AI responses persist in SQLite with the scan ID, model/provider, sampling seed, source timestamp, evidence digest, and generation finish reason. Generation records enter the audit chain. APIs are `GET /api/ai/status`, `GET /api/runs/<id>/ai`, `POST /api/ai/analyze` with `{"run":"<id>"}`, and `POST /api/ai/chat` with `{"run":"<id>","question":"..."}`. POST endpoints require the existing local request token and same-origin checks. Generation is serialized per server and has a 180-second request timeout. Chat includes the last four turns from the selected scan.
 
+AI analysis also supports a comparison baseline and an exact artifact focus. Select these in AI workspace before generating or asking questions. Comparisons include added, removed, modified, and provenance changes plus newly blocking and resolved checks. Comparisons across different roots are explicitly identified. Artifact-focused requests include that artifact and global scan checks; the recorded verdict still describes the whole scan. Chat histories are isolated by scan, comparison baseline, and artifact focus.
+
+**Inspect model evidence** displays the redacted scan JSON used for the selected scope. Each newly generated response additionally stores its exact evidence snapshot. **Verify saved response** checks the response and evidence digest against the audit chain. Responses created before content binding are explicitly identified as older, unbound records. This verifies saved record integrity; it does not reverify current files or establish the correctness of AI advice.
+
+**Download AI report** exports analyses and conversations as Markdown with scan, model, source timestamp, scope, and evidence digest. Generated HTML and Markdown control syntax are escaped in exports. These operations are also available through the CLI:
+
+```sh
+python -m sgsc --state ./state analyze <current-run-id> --baseline <baseline-run-id>
+python -m sgsc --state ./state analyze <scan-run-id> --artifact "weights.bin"
+python -m sgsc --state ./state chat <scan-run-id> "What should I inspect?" --artifact "weights.bin"
+python -m sgsc --state ./state ai-evidence <scan-run-id> --baseline <baseline-run-id>
+python -m sgsc --state ./state ai-verify <scan-run-id> <response-id>
+python -m sgsc --state ./state ai-report <scan-run-id> --out ./reports/ai.md
+```
+
+AI POST requests accept optional `baseline` and `artifact` fields. Evidence is exposed at `GET /api/runs/<id>/ai/evidence?baseline=<id>&artifact=<path>`, Markdown at `GET /api/runs/<id>/ai/report.md`, and saved-response verification at `GET /api/ai/verify?run=<id>&response=<id>`. A comparison baseline must be a different saved scan, and an artifact focus must exactly match a path in the current inventory. No path supplied to these endpoints is opened on disk.
+
 Automated integration tests exercise the provider protocol, scan isolation, fresh requests, persisted reports, bounded/redacted evidence, errors, and API protection without downloading model weights in CI. To additionally test real local model inference, start the model server and run:
 
 ```powershell
@@ -207,6 +245,50 @@ Remove-Item Env:SGSC_LIVE_AI
 ```
 
 The provider protocol follows the official [Ollama chat API](https://docs.ollama.com/api/chat). Local model weights are stored under the ignored `.local-ai` directory and excluded from distributions.
+
+### Evidence-aware answers and conversation controls
+
+Chat now prioritizes saved artifacts and failed checks whose paths or rule names match the current question. This lets a question bring relevant artifacts into the bounded prompt even when they fall outside the default inventory window. An explicit artifact focus still limits the scope. Evidence previews use the draft question, while each saved response retains its exact evidence snapshot.
+
+**Structured answers with source references** is enabled in the dashboard and applies to both analyses and chat. The local model generates observations, recommendations, and evidence limitations in a schema-constrained response. Source IDs refer to the scan summary (`S0`), selected artifacts (`A1`, etc.), failed checks (`F1`, etc.), or comparison (`C1`). The provider schema restricts references to sources actually present in that request, and the server independently validates the output. Invalid structure or references produce an explicit error and save no substitute answer. Turn the option off for narrative responses.
+
+Source-reference validation proves that a cited source exists, not that the model's interpretation is correct. Newly generated structured observations also receive heuristic review warnings for unsupported malicious-behavior language, conflicting referenced byte sizes, or a contradictory scan verdict. These warnings preserve the model's text, appear in Markdown exports alongside referenced evidence, are not a complete fact checker, and can require human interpretation. The interface separates observations from recommendations, displays referenced evidence, and continues to require review of AI advice. Narrative answers also show missing or unknown source references when applicable.
+
+Use **New conversation** to start a separate chat within the selected scan, baseline, and artifact scope. Previous conversations remain available in the selector and are preserved in SQLite and the audit history. Selecting a conversation does not merge its turns with another. The browser remembers the selected conversation locally; the server validates conversation UUIDs. No previous conversation is deleted.
+
+**Regenerate answer** makes another model request using the saved question, scope, conversation, and response format. It preserves the original response and records the relationship. Regeneration uses only chat turns that preceded the original response, and refuses responses whose audited content has been modified. **Copy answer** copies the generated answer as plain text.
+
+Response cards show elapsed inference time and provider-reported token counts when available. Saved records also include a prompt digest and the number of prior turns retained. Prompts are bounded to 16,000 UTF-8 bytes: older chat turns are removed first, then lower-ranked evidence is trimmed and marked as truncated. These are byte budgets, not exact tokenizer counts.
+
+```sh
+python -m sgsc --state ./state analyze <scan-run-id> --structured
+python -m sgsc --state ./state chat <scan-run-id> "Which checks failed?" --structured --conversation <conversation-uuid>
+python -m sgsc --state ./state ai-regenerate <scan-run-id> <response-id>
+```
+
+AI generation endpoints accept optional `structured` (boolean) and `conversation` (`default` or a UUID) fields. `POST /api/ai/regenerate` accepts `run` and `response` IDs under the existing token/origin checks. Evidence previews accept an optional `q` query parameter. Existing API clients retain narrative mode unless they request structured output. Structured generation follows the official [Ollama structured-output protocol](https://docs.ollama.com/capabilities/structured-outputs) and [llama.cpp server response-format protocol](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
+
+### Analysis objectives, remediation, and feedback
+
+Choose **Security triage**, **Data quality**, **Release readiness**, or **Remediation plan** in AI workspace. The objective changes the model's task and evidence prioritization. Data-quality analysis prioritizes dataset artifacts and checks. Release-readiness analysis includes recorded signature, baseline, determinism, policy, and stage evidence; it does not convert an ingest result into release approval. Histories and browser conversation selections are isolated by objective as well as scan, baseline, and artifact.
+
+AI evidence now includes aggregate check outcomes, explicit checked/not-checked integrity results, public signing-key/policy fingerprints, and bounded dataset row counts, duplicate counts, and schema hashes. Raw dataset rows, numeric column values, configuration values, and matched credentials remain excluded. Comparisons identify differing pipeline stages and policy digests. Source `I1` points to integrity evidence.
+
+**Remediation plan** requires structured output. Each model-generated step must cite supplied evidence and include a verification criterion. The interface displays it as a future check, not an attested result. Plans are advisory: the application does not run commands, execute artifacts, modify files, or change gate verdicts. Heuristic review warnings also flag suggestions to run a flagged script or deserialize an untrusted artifact. Review all proposed actions and verification steps before using them.
+
+Expand **Answer feedback** to mark a response Helpful, Needs review, or Incorrect and add an optional note. Feedback is an append-only audited event; it does not rewrite the original response or invalidate its content digest. The latest rating is displayed. Responses marked Incorrect are excluded from future conversation memory; Needs review remains visible without automatically excluding it. Changing a rating changes future context selection. This is feedback-aware context, not model training, and notes are not sent to the model. Feedback appears in AI Markdown reports and scan JSON exports when present.
+
+The model status now distinguishes installed/available models from models loaded in memory, and shows provider-reported model VRAM usage when available. **Warm model** preloads an installed Ollama model with an empty prompt and a requested ten-minute keep-alive. It does not create an assistant answer or download weights. The llama.cpp provider reports its already-loaded model instead. Warm-up is serialized with inference and records an audit event. It can consume GPU memory and does not guarantee a particular response time.
+
+```sh
+python -m sgsc --state ./state analyze <scan-run-id> --structured --objective remediation
+python -m sgsc --state ./state chat <scan-run-id> "Assess dataset quality" --structured --objective data_quality
+python -m sgsc --state ./state ai-evidence <scan-run-id> --objective release_readiness --question "Are signatures checked?"
+python -m sgsc --state ./state ai-feedback <scan-run-id> <response-id> --rating incorrect --note "Unsupported interpretation"
+python -m sgsc --state ./state ai-warmup
+```
+
+Generation endpoints accept `objective` with the four fixed values above. `GET /api/runs/<id>/ai/feedback` returns the latest ratings. Token-protected `POST /api/ai/feedback` accepts `run`, `response`, `rating`, and optional `note` (at most 1,000 characters). `POST /api/ai/warmup` accepts an empty JSON object. Warm-up and running-model status use the official [Ollama generation](https://docs.ollama.com/api/generate) and [running-model](https://docs.ollama.com/api/ps) APIs. No schema migration is required for feedback because it uses the existing append-only audit log.
 
 ## CI/CD workflows
 
@@ -239,7 +321,7 @@ The Tests page adds five functional test workflows. Start the Python suite, dash
 
 The runner executes fixed local project commands. Python requires pytest and the checkout's `tests` directory. Dashboard tests require Node.js and `tests/dashboard.test.mjs`. Unavailable suites are disabled in the UI. HTTP requests can select a suite or saved run ID. The server applies its existing local mutation token and origin checks. Only one run can be active per state directory, including across server instances.
 
-SQLite schema version 3 adds scan-linked AI responses and preserves existing scan, test, and audit records. Start/finish/recovery events enter the audit chain. Progress updates refresh a heartbeat. Runs with a heartbeat older than 30 seconds become interrupted when history is inspected. Normal server shutdown stops owned test subprocesses. Each suite has a five-minute execution limit, an 8 MiB output limit, and a 32 MiB progress-event limit. Reports retain the final 64 KB of runner output and up to 12 KB of detail per case. Python case progress is streamed during execution. Dashboard case results are parsed from Node's JUnit report when that short suite finishes.
+SQLite schema version 4 adds finding reviews and preserves existing scan, test, AI response, and audit records. Start/finish/recovery events enter the audit chain. Progress updates refresh a heartbeat. Runs with a heartbeat older than 30 seconds become interrupted when history is inspected. Normal server shutdown stops owned test subprocesses. Each suite has a five-minute execution limit, an 8 MiB output limit, and a 32 MiB progress-event limit. Reports retain the final 64 KB of runner output and up to 12 KB of detail per case. Python case progress is streamed during execution. Dashboard case results are parsed from Node's JUnit report when that short suite finishes.
 
 The test API uses `GET /api/tests` for history and availability, `GET /api/tests/<id>` for full progress/results, and `POST /api/tests` with either `{"suite":"python"}`, `{"suite":"dashboard"}`, `{"suite":"all"}`, or `{"rerun":"<saved-test-run-id>"}`. A successful start returns 202 and a conflicting active run returns 409. Reruns retain their source run ID and reject references outside the trusted project test directory.
 

@@ -297,7 +297,7 @@ def test_unique_runs_duplicates_near_and_lineage(workspace):
     assert store.lineage()[0]["parent"] == parent
     assert store.lineage(store.lineage()[0]["child"])
     with store.connect() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

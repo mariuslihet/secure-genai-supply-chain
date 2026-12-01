@@ -15,6 +15,7 @@
       <button type="button" data-view="overview" aria-current="page">Overview</button>
       <button type="button" data-view="artifacts">Artifacts</button>
       <button type="button" data-view="gates">Policy gates</button>
+      <button type="button" data-view="findings">Findings</button>
       <button type="button" data-view="policy-lab">Policy lab</button>
       <button type="button" data-view="ai">AI workspace</button>
       <button type="button" data-view="comparison">Run comparison</button>
@@ -106,12 +107,26 @@
       </article>
       <article class="panel"><h2>Policy preview</h2><p id="preview-summary" class="summary-strip" role="status" aria-live="polite">Choose a saved run and evaluate a policy.</p><div class="table-wrap" tabindex="0" aria-label="Policy preview checks"><table><thead><tr><th scope="col">Artifact</th><th scope="col">Rule</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead><tbody id="preview-rows"></tbody></table></div></article>
     </section>
+    <section id="findings" class="view" hidden aria-labelledby="title">
+      <article class="panel"><div class="section-heading"><h2>Finding queue</h2><a class="button secondary" id="finding-export" aria-disabled="true">Download findings CSV</a></div>
+        <p class="help">Prioritized from recorded checks. Review status organizes work and never changes the scan verdict or grants a waiver. Reviews carry forward only for the same root, path, artifact digest, policy, rule, severity, and finding state. Global integrity reviews belong to one scan.</p>
+        <div class="filters finding-filters"><label>Comparison baseline<select id="finding-baseline"><option value="">No comparison</option></select></label><label>Finding state<select id="finding-state"><option value="all">All finding states</option><option value="blocking">Blocking</option><option value="advisory">Advisory</option><option value="waived">Waived</option></select></label><label>Review status<select id="finding-review"><option value="all">All review states</option><option value="open">Open</option><option value="in_progress">In progress</option><option value="reviewed">Reviewed</option></select></label><label>Search<input type="search" id="finding-search" maxlength="200" placeholder="Path, rule, digest, owner, or note"></label></div>
+        <p id="finding-summary" class="summary-strip" role="status">Select a saved scan to inspect findings.</p>
+        <form id="finding-review-form" class="finding-review-form"><label>Set review status<select id="finding-new-status"><option value="in_progress">In progress</option><option value="reviewed">Reviewed</option><option value="open">Open</option></select></label><label>Owner<input id="finding-owner" maxlength="80" placeholder="Leave blank to keep current owner"></label><label>Review note<textarea id="finding-note" maxlength="2000" rows="2" placeholder="Leave blank to keep current notes"></textarea></label><button type="submit" id="finding-apply">Update selected findings</button></form>
+        <button type="button" class="text-button" id="finding-select-all">Select up to 50 visible findings</button>
+        <div class="table-wrap" tabindex="0" aria-label="Finding review queue"><table><thead><tr><th scope="col">Select</th><th scope="col">Priority</th><th scope="col">Artifact / rule</th><th scope="col">Finding state</th><th scope="col">Change</th><th scope="col">Review</th><th scope="col">Evidence</th></tr></thead><tbody id="finding-rows"></tbody></table></div>
+        <details id="finding-resolved-panel" hidden><summary id="finding-resolved-title">Resolved findings</summary><ul id="finding-resolved"></ul></details>
+      </article>
+    </section>
     <section id="ai" class="view" hidden aria-labelledby="title">
-      <article class="panel"><div class="section-heading"><div><h2>AI scan analysis</h2><p class="help" id="ai-status" role="status">Checking local model availability…</p></div><button type="button" id="ai-analyze">Generate fresh analysis</button></div>
+      <article class="panel"><div class="section-heading"><div><h2>AI scan analysis</h2><p class="help" id="ai-status" role="status">Checking local model availability…</p></div><div class="ai-actions"><button type="button" class="secondary" id="ai-warmup">Warm model</button><button type="button" id="ai-analyze">Generate fresh analysis</button></div></div>
         <p class="help">Generated from the selected scan. Review AI recommendations before acting. The recorded security verdict stays tied to the checks. Saved analyses are included in Download report.</p>
+        <div class="filters ai-scope"><label>Analysis objective<select id="ai-objective"><option value="security">Security triage</option><option value="data_quality">Data quality</option><option value="release_readiness">Release readiness</option><option value="remediation">Remediation plan</option></select></label><label>Comparison baseline<select id="ai-baseline"><option value="">No comparison</option></select></label><label>Artifact focus<select id="ai-artifact"><option value="">Whole scan</option></select></label><button type="button" class="secondary" id="ai-evidence-button">Inspect model evidence</button><a class="button secondary" id="ai-export" aria-disabled="true">Download AI report</a></div>
+        <details id="ai-evidence-panel" hidden><summary>Exact model evidence</summary><pre id="ai-evidence-content"></pre></details>
         <div id="ai-analyses" aria-live="polite"><p>Select a scan to review its analyses.</p></div>
       </article>
-      <article class="panel"><div class="section-heading"><h2>Chat about this scan</h2><span class="subtle">Local inference</span></div>
+      <article class="panel"><div class="section-heading"><h2>Chat about this scan</h2><button type="button" class="secondary" id="ai-new-conversation">New conversation</button></div>
+        <div class="ai-chat-options"><label>Conversation<select id="ai-conversation"><option value="default">Original conversation</option></select></label><label class="check"><input type="checkbox" id="ai-structured" checked>Structured answers with source references</label></div>
         <div id="ai-chat" role="log" aria-label="Scan chat" aria-live="polite"></div>
         <form id="ai-chat-form"><label for="ai-question">Your question</label><textarea id="ai-question" maxlength="2000" rows="3" required placeholder="Which findings should I address first?"></textarea><button type="submit" id="ai-send">Send question</button></form>
         <p id="ai-progress" role="status" aria-live="polite"></p>

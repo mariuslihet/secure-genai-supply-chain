@@ -22,7 +22,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 
 def wheel_payloads():
     info = 'secure_genai_supply_chain-0.1.0.dist-info'
-    paths = ['sgsc/cli.py', 'sgsc/engine.py', 'sgsc/reports.py', 'sgsc/health.py', 'sgsc/ai.py', 'sgsc/static/index.html',
+    paths = ['sgsc/cli.py', 'sgsc/engine.py', 'sgsc/reports.py', 'sgsc/health.py', 'sgsc/ai.py', 'sgsc/ai_quality.py', 'sgsc/findings.py', 'sgsc/static/index.html',
              'sgsc/static/app.js', 'sgsc/static/style.css', 'sgsc/static/dashboard-model.mjs', 'sgsc/_hook_entry.py']
     payloads = {name: uuid.uuid4().bytes for name in paths}
     payloads[info + '/METADATA'] = b'Name: secure-genai-supply-chain\nVersion: 0.1.0\n'

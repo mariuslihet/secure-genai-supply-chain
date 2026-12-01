@@ -70,3 +70,19 @@ The AI workspace adds local model-generated scan analysis, regeneration, and sca
 Saved scans export SARIF 2.1.0 and JUnit XML, and saved test runs export JUnit/JSON evidence. The Policy lab previews rules against recorded inventories with audited policy digests and source timestamps. Health checks inspect local runtimes, SQLite, and audit integrity. CLI commands expose all of these operations.
 
 Three GitHub Actions workflows cover the cross-platform test matrix, security analysis, and manually gated draft package releases. Build verification checks archive paths, wheel RECORD hashes, dashboard assets, command entry points, and metadata versions. Installed-wheel smoke tests exercise the app outside the source checkout. Workflow actions use immutable commit pins. Reports, policy previews, package corruption, release inputs, and workflow contracts have dedicated regression tests.
+
+## AI analysis extensions
+
+AI workspace supports run-to-run comparisons with new and resolved blockers, exact artifact-focused analysis and chat, an inspectable evidence preview and saved snapshots, Markdown analysis/conversation downloads, and saved-response integrity verification against audit-bound content digests. Scope-specific conversation isolation prevents unrelated scan, baseline, or artifact chat turns from entering a new prompt. Older unbound responses are labeled explicitly. CLI and local HTTP endpoints expose each capability.
+
+## Finding review workflow
+
+The Findings workspace adds prioritized evidence-derived queues, persistent ownership and review notes, new/changed/persistent/absent finding comparisons, atomic bulk review updates, and filtered spreadsheet-safe CSV exports. Review identity binds exact artifact bytes and finding state, resets for changed bytes or waiver state, and never changes security gates. Ask AI connects a finding to artifact-scoped chat. CLI/API operations, migration from schema 3, invalid bulk atomicity, audit failures, and carry-forward boundaries have dedicated integration tests.
+
+## AI quality and conversation controls
+
+Question-aware evidence ranking, structured model-generated observations/recommendations/limitations, request-specific source-reference constraints and validation, separate persistent chat conversations, audited answer regeneration, plain-text copy controls, inference/token metadata, and bounded conversation memory extend the AI workspace. Source validation checks reference existence, not the truth of generated claims. Regeneration preserves originals and excludes later conversation turns. Integration tests cover malformed output, invalid citations, sensitive text redaction, conversation isolation, prompt budgets, API/CLI controls, and real structured GPU inference for blocked and passed scans.
+
+## Goal-directed AI analysis
+
+Security, data-quality, release-readiness, and remediation objectives guide model analysis and isolate conversation context. Evidence includes integrity check status, aggregate outcomes, and bounded dataset counts/schema fingerprints. Remediation steps require cited evidence and verification criteria; unsafe execution suggestions receive review warnings and are never executed. Audited answer feedback preserves original response digests and excludes answers marked incorrect from later prompts. Model availability/loading status and an audited warm-up control help local inference readiness. CLI, API, report exports, integration tests, and live GPU tests cover these features.
