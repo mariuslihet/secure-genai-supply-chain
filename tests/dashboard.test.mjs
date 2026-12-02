@@ -130,3 +130,72 @@ test('copy uses the complete value and propagates clipboard failures', async () 
   await assert.rejects(copyText(digest, {}), /Clipboard is unavailable/);
   await assert.rejects(copyText(digest, {writeText: async () => {throw new Error('Permission denied');}}), /Permission denied/);
 });
+
+test('trace classification exhaustively accounts for pass, waiver, and severity combinations', () => {
+  const traces = [];
+  for (const passed of [false, true]) for (const waived of [false, true]) for (const severity of ['error', 'warning']) {
+    const trace = {passed, waived, severity};
+    const expected = passed ? 'passed' : waived ? 'waived' : severity === 'warning' ? 'warning' : 'blocked';
+    assert.equal(traceStatus(trace), expected);
+    traces.push(trace);
+  }
+  const original = structuredClone(traces);
+  assert.deepEqual(summarizeTraces(traces), {passed:4, blocked:1, waived:2, warning:1});
+  assert.deepEqual(traces, original);
+});
+
+test('artifact filter and sort composition preserves input and status isolation', () => {
+  const run = {artifacts:[
+    {path:'a.bin', sha256:'aaa', size:3, format:'binary'},
+    {path:'b.bin', sha256:'bbb', size:9, format:'binary'},
+    {path:'c.json', sha256:'ccc', size:1, format:'json'},
+    {path:'d.bin', sha256:'ddd', size:5, format:'binary'}
+  ], traces:[
+    {path:'a.bin', rule:'review', passed:false, waived:false, severity:'warning'},
+    {path:'b.bin', rule:'review', passed:false, waived:false, severity:'error'},
+    {path:'c.json', rule:'review', passed:false, waived:true, severity:'error'}
+  ], changes:[{path:'d.bin', kind:'modified'}]};
+  const original = structuredClone(run);
+  assert.deepEqual(filterArtifacts(run, '  BIN  ', 'passed', 'binary').map(a => a.path), ['a.bin']);
+  assert.deepEqual(sortArtifacts(filterArtifacts(run, '', 'blocked'), 'size-desc').map(a => a.path), ['b.bin', 'd.bin']);
+  assert.deepEqual(filterArtifacts({...run, artifacts:sortArtifacts(run.artifacts, 'size-desc')}, '', 'blocked').map(a => a.path), ['b.bin', 'd.bin']);
+  assert.deepEqual(run, original);
+  assert.deepEqual(filterArtifacts(run, 'missing digest', 'all'), []);
+});
+
+test('sort fallback resists prototype property names and retains tied entries', () => {
+  const artifacts = Array.from({length:24}, (_, index) => ({path:'asset-' + String(index).padStart(2, '0'), size:index % 4, format:'binary'})).reverse();
+  const original = structuredClone(artifacts);
+  for (const order of ['__proto__', 'constructor', 'hasOwnProperty']) {
+    const sorted = sortArtifacts(artifacts, order);
+    assert.equal(sorted[0].path, 'asset-00');
+    assert.equal(sorted.at(-1).path, 'asset-23');
+    assert.equal(new Set(sorted.map(a => a.path)).size, artifacts.length);
+  }
+  assert.deepEqual(artifacts, original);
+});
+
+test('route parsing rejects malformed IDs and unknown pages without interpreting markup', () => {
+  const allowed = ['overview', 'artifacts'];
+  for (const fragment of ['#<script>?run=../../state', '#constructor?run=not-a-uuid', '#__proto__?run=%00']) {
+    assert.deepEqual(readRoute(fragment, allowed), {page:'overview', run:null});
+  }
+  const id = 'a1234567-1234-1234-1234-123456789abc';
+  assert.deepEqual(readRoute('#artifacts?run=' + encodeURIComponent(id.toUpperCase()), allowed), {page:'artifacts', run:id});
+  assert.deepEqual(readRoute(routeHash('artifacts', null), allowed), {page:'artifacts', run:null});
+});
+
+test('latency buckets form a partition across a deterministic sample and preserve ordering', () => {
+  let seed = 1729;
+  const latencies = Array.from({length:101}, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return {seconds:(seed % 8000) / 1000};
+  });
+  const original = structuredClone(latencies);
+  const result = latencySummary(latencies);
+  assert.equal(Object.values(result.buckets).reduce((a, b) => a + b, 0), latencies.length);
+  const expectedMedian = latencies.map(r => r.seconds).sort((a, b) => a - b)[50];
+  assert.equal(result.median, expectedMedian);
+  assert.deepEqual(latencies, original);
+  assert.equal(latencySummary([...latencies].reverse()).median, result.median);
+});

@@ -86,3 +86,17 @@ Question-aware evidence ranking, structured model-generated observations/recomme
 ## Goal-directed AI analysis
 
 Security, data-quality, release-readiness, and remediation objectives guide model analysis and isolate conversation context. Evidence includes integrity check status, aggregate outcomes, and bounded dataset counts/schema fingerprints. Remediation steps require cited evidence and verification criteria; unsafe execution suggestions receive review warnings and are never executed. Audited answer feedback preserves original response digests and excludes answers marked incorrect from later prompts. Model availability/loading status and an audited warm-up control help local inference readiness. CLI, API, report exports, integration tests, and live GPU tests cover these features.
+
+## Evidence-aware answer review
+
+- Context coverage counts reflect final prompt selection and trimming, with included and omitted artifact/check totals.
+- Safe scanner-rule semantics help distinguish static signals from unsupported behavioral claims.
+- Answer-specific local-model follow-ups preserve the original scope and audited parent relationship.
+- Narrative and structured advice receive execution/deletion review warnings with basic negation handling.
+- Flagged or incorrectly rated answers are excluded from ordinary future chat memory; originals remain available for review.
+## Finding work management
+
+Manual review deadlines with UTC overdue tracking, bulk keep/set/clear date controls, owner clearing, exact-owner and assignment queues, deadline filters, filtered CSV deadline exports, and paginated per-finding review history extend the Findings page. Updates preserve scan verdicts and append to the existing audit chain. CLI/API equivalents and regression tests cover persistence, validation, atomic failures, unchanged-scan carry-forward, changed-identity isolation, authorization, exports, and history pagination.
+## Comparison investigation and exports
+
+Saved scan comparison includes byte/artifact totals, unique changed-path counts, finding-change summaries, root/policy/stage warnings, ambiguity-aware same-content path move candidates, kind/path/digest filters, CSV and escaped Markdown downloads, a CLI compare command, and an AI-workspace handoff preserving the selected scan pair. Comparison remains read-only and does not infer rename intent or remediation from absent findings.

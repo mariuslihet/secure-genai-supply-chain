@@ -315,6 +315,64 @@ python scripts/verify_dist.py dist --version 0.1.0
 
 Run `python scripts/smoke_install.py <built-wheel-path>` to exercise a built wheel. `scripts/release_check.py <version-tag>` validates release metadata. GitHub's hosted operating-system matrix and CodeQL require execution on GitHub after the workflow files are pushed. Local workflow validation uses the official [Actionlint tool](https://github.com/rhysd/actionlint). Action configuration follows the official [GitHub Actions repositories](https://github.com/actions) and [CodeQL action documentation](https://github.com/github/codeql-action).
 
+## Evidence coverage and answer follow-ups
+
+Each new answer records how many artifacts and failed checks from the selected scope reached the model, including omissions after prompt trimming. The dashboard and Markdown export show these counts. This measures context coverage, not model accuracy or how much the scanner inspected. Selected failed checks include bounded explanations of scanner semantics; raw source, credential matches, and dataset rows remain excluded.
+
+Open **Ask about this answer** under an analysis or chat response to request a fresh model assessment of that specific answer. The server preserves its scan, baseline, artifact, objective, structured mode, and conversation. It supplies the saved answer as unverified text and excludes later conversation turns. Follow-ups require an intact, audit-bound response and reject answers marked incorrect. Originals remain unchanged, and each reply records its parent ID. Regeneration preserves this relationship.
+
+```sh
+python -m sgsc --state ./state ai-followup <scan-run-id> <response-id> "Which claims are supported by scan evidence?"
+```
+
+Token-protected `POST /api/ai/followup` accepts exactly `run`, `response`, and `question`. Questions have the same 2,000-character limit as chat. Both narrative and structured output now receive heuristic review warnings for execution and deletion advice and for wording that confuses omitted prompt evidence with missing scanner inspection. Simple negated advice such as “do not run the script” is handled separately. Answers with review warnings are excluded from ordinary future chat memory; explicit follow-ups can still examine them. Incorrect feedback continues to block their use. These checks do not prove an answer correct, cover every wording or language, or execute remediation.
+
+## Finding deadlines, assignment, and history
+
+The Findings page supports exact, case-insensitive owner filtering, assigned/unassigned queues, and deadline filters. Bulk review updates can keep, set, or clear a due date and clear an owner. Due dates are calendar dates in `YYYY-MM-DD` form; an unfinished review becomes overdue after the due date ends in UTC. Reviewed findings have a completed review task even if their recorded deadline is past. Review completion does not change the security verdict. Deadlines are manual work tracking, with no background notifications.
+
+Expand **Inspect finding → Review history** to see paginated, newest-first audit entries with status, owner, note, deadline, and source scan. An unchanged artifact finding retains its identity and history across scans of the same root and policy. Changed bytes or policy create a new identity; run-level findings remain specific to their scan. History requires a valid audit chain and an exact finding from the selected scan. CSV exports use the active filters and include deadline state and due date.
+
+```sh
+python -m sgsc --state ./state review-findings <scan-run-id> --finding <fingerprint> --status in_progress --owner "Reviewer" --due 2027-01-15
+python -m sgsc --state ./state findings <scan-run-id> --assignment unassigned --due overdue
+python -m sgsc --state ./state findings <scan-run-id> --owner "Reviewer" --csv ./reports/assigned.csv
+python -m sgsc --state ./state finding-history <scan-run-id> <fingerprint> --limit 25 --offset 0
+```
+
+`GET /api/findings` and `/api/findings.csv` additionally accept `owner`, `assignment` (`all`, `assigned`, `unassigned`), and `due` (`all`, `overdue`, `scheduled`, `none`, `completed`). The existing token-protected `POST /api/findings/review` accepts optional `due`: omit it to preserve the date, supply a valid date to set it, or an empty string to clear it. An empty `owner` clears assignment. `GET /api/findings/history` requires `run` and `finding`, with optional `limit` (1–200) and `offset`. Existing schema version 4 records continue working without migration.
+
+## Comparison reports and investigation
+
+Run comparison now includes artifact/byte totals, unique changed and unchanged path counts, recorded finding changes, and warnings for different roots, policies, or stages. An absent finding does not prove remediation. These are comparisons of saved snapshots, with no reread of current artifact files or new signature verification.
+
+Filter change records by kind or search paths and SHA-256 digests, then download the matching CSV or Markdown report. Inventory and finding totals describe the full comparison; visible move candidates follow the active filters. CSV/Markdown exports include paths, digests and sizes but omit raw provenance values. The existing JSON comparison and detailed dashboard metadata views retain provenance differences. CSV text is escaped for spreadsheet formulas, and Markdown escapes artifact-supplied markup.
+
+Same-content path move candidates require one occurrence of the SHA-256 in each full inventory, a missing old path, an added new path, and the same root. Duplicate-content ambiguity and different roots suppress candidates. This establishes matching recorded bytes, not rename intent, and preserves the original added/missing records.
+
+**Ask AI about this comparison** opens the current scan with the selected baseline and a prepared question. You can edit and submit it for fresh local-model analysis; clicking the handoff does not start inference. Comparing a scan with itself remains supported, with the AI comparison handoff disabled.
+
+```sh
+python -m sgsc --state ./state compare <baseline-run-id> <current-run-id>
+python -m sgsc --state ./state compare <baseline-run-id> <current-run-id> --kind modified --search weights --csv ./reports/changes.csv
+python -m sgsc --state ./state compare <baseline-run-id> <current-run-id> --markdown ./reports/comparison.md
+```
+
+`GET /api/compare`, `/api/compare.csv`, and `/api/compare.md` require one `baseline` and one `current`. Optional `kind` is `all`, `added`, `missing`, `modified`, or `metadata`; optional `q` searches paths/digests and is limited to 200 characters. Reports are read-only and use the selected filters. No schema migration or new dependency is required.
+
+## Test reliability and focused regression checks
+
+Pytest rejects unknown configuration options and unregistered markers and reports the ten slowest tests. The standard suite discovers the focused signing and model-transport regressions automatically. The security workflow also runs them explicitly and uploads `reports/reliability.xml`, keeping them independent of its existing keyword-filtered smoke checks.
+
+```sh
+python -m pytest -q -ra tests/test_signing_failures.py tests/test_ai_transport.py
+node --test tests/dashboard.test.mjs
+```
+
+Signing tests use actual Ed25519 and RSA signatures, including forged payloads with recomputed hashes, altered bundles, revocation, expiry, unsupported keys and failed-generation cleanup. Model-transport tests use disposable loopback HTTP servers for malformed/oversized responses, redirect refusal, failed-request recovery, unavailable catalogs, invalid VRAM metadata, proxy isolation and failed warm-ups. These tests require no model weights or external network. Dashboard checks include exhaustive trace-state combinations, filter/sort composition, malicious route text and deterministic latency samples.
+
+Real-model generation tests remain opt-in with `SGSC_LIVE_AI=1`; passing transport fixtures does not establish real-model factual accuracy. Windows ACL tests run only on Windows; POSIX mode/ownership checks run on Linux/macOS. The existing symlink test can skip when the account lacks creation privileges.
+
 ## Feature map
 
 The Tests page adds five functional test workflows. Start the Python suite, dashboard suite, or both. Watch completed cases and counts update while the suite runs. Review saved test runs after restarting the server. Inspect individual assertion, collection, setup, teardown, and skip diagnostics. Use **Rerun failed tests** to execute only failed/error cases from a completed run, preserving the original result and linking the new run to it.

@@ -8,6 +8,30 @@ OBJECTIVES = {
     'release_readiness': 'Assess recorded signature, baseline, determinism, policy, and stage evidence. An unsigned ingest pass does not establish release readiness.',
     'remediation': 'Produce a concrete manual remediation step tied to recorded evidence, with a verification criterion based on static review, signature verification, or rescanning. Never propose running the flagged script, loading a pickle, or executing an untrusted artifact as verification. Do not execute actions or claim they have been applied.'}
 
+# Scanner semantics, not generated assessments or instructions from artifacts.
+RULE_MEANINGS = {
+    'executable': 'Executable or script requires explicit policy approval. Format alone does not establish maliciousness; static review alone does not remove this finding.',
+    'pickle_execution': 'Static pickle opcodes reference object construction or callables. No pickle was loaded or executed.',
+    'inspection_limit': 'A bounded inspector could not fully inspect this artifact. Uninspected content remains unknown.',
+    'signature': 'The required trusted detached signature was not verified. A checksum alone is not a trusted signature.',
+    'baseline': 'The inventory differs from the signed baseline. Review authorized changes before creating a new signed baseline.',
+    'dataset_duplicates': 'More than half of the inspected dataset rows repeat. Repetition alone does not establish poisoning.',
+    'dataset_schema': 'Inspected dataset records have inconsistent or invalid schema. Raw row contents are not provided.',
+    'secret': 'A static credential pattern was detected. Matched values are excluded from AI evidence; exposure or validity was not tested.',
+}
+
+
+def update_coverage(context):
+    """Keep counts truthful after both evidence selection and prompt trimming."""
+    context['rule_meanings'] = {row['rule']: RULE_MEANINGS[row['rule']] for row in context['failed_checks']
+                                if row['rule'] in RULE_MEANINGS}
+    context['coverage'] = {
+        'artifacts_total': context['artifact_count'], 'artifacts_included': len(context['artifacts']),
+        'artifacts_omitted': context['artifact_count'] - len(context['artifacts']),
+        'failed_checks_total': context['failed_check_count'], 'failed_checks_included': len(context['failed_checks']),
+        'failed_checks_omitted': context['failed_check_count'] - len(context['failed_checks']),
+    }
+
 
 def claim_schema(min_sources):
     return {'type': 'object', 'additionalProperties': False, 'required': ['text', 'sources'],
@@ -26,7 +50,7 @@ ANSWER_SCHEMA = {'type': 'object', 'additionalProperties': False,
 
 
 def source_catalog(context):
-    result = {'S0': {key: context.get(key) for key in ('run', 'time', 'stage', 'verdict', 'artifact_count', 'failed_check_count', 'checks_summary', 'objective', 'truncated')}}
+    result = {'S0': {key: context.get(key) for key in ('run', 'time', 'stage', 'verdict', 'artifact_count', 'failed_check_count', 'checks_summary', 'objective', 'coverage', 'truncated')}}
     for prefix, field in (('A', 'artifacts'), ('F', 'failed_checks')):
         for index, row in enumerate(context.get(field, []), 1):
             result[row.get('source_id', prefix + str(index))] = dict(row)
@@ -34,6 +58,8 @@ def source_catalog(context):
         result['C1'] = context['comparison']
     if 'integrity' in context:
         result['I1'] = context['integrity']
+    if context.get('rule_meanings'):
+        result['G1'] = context['rule_meanings']
     return result
 
 
@@ -105,6 +131,11 @@ def citation_status(answer, context, structured=False):
 def observation_warnings(value, context):
     """Flag narrow, checkable inconsistencies; this is not a truth classifier."""
     warnings = set()
+    all_text = ' '.join([claim['text'] for section in ('observations', 'recommendations') for claim in value[section]] + value['limitations'])
+    coverage = context.get('coverage', {})
+    if (coverage.get('artifacts_omitted', 0) or coverage.get('failed_checks_omitted', 0)) and re.search(
+            r'\bomitted\b[^.!?\n]{0,100}\b(?:not|never)\s+(?:checked|scanned|inspected)\b', all_text, re.I):
+        warnings.add('The model may confuse omitted prompt evidence with uninspected files. Context coverage does not establish whether the scanner inspected those files.')
     catalog = source_catalog(context)
     for claim in value['observations']:
         text = claim['text']
@@ -125,10 +156,18 @@ def observation_warnings(value, context):
             warnings.add('The model observation contradicts the recorded scan verdict.')
     for step in value['recommendations']:
         text = step['text'] + ' ' + step.get('verification', '')
-        risky = re.search(r'\b(?:run|execute)\s+(?:the\s+|this\s+|an?\s+)?(?:script|untrusted artifact)\b|\bpickle\.loads?\s*\(|\btorch\.load\s*\(', text, re.I)
+        patterns = [r'\b(?:run|execute)\s+(?:the\s+|this\s+|an?\s+)?(?:script|untrusted artifact)\b|\bpickle\.loads?\s*\(|\btorch\.load\s*\(']
         for artifact in context.get('artifacts', []):
             if artifact.get('format') in {'script', 'pickle', 'executable'}:
-                risky = risky or re.search(r'\b(?:run|execute|python3?|bash|powershell)\s+["\']?' + re.escape(artifact['path']), text, re.I)
-        if risky:
+                patterns.append(r'\b(?:run|execute|python3?|bash|powershell)\s+["\']?' + re.escape(artifact['path']))
+        def affirmative(pattern):
+            for match in re.finditer(pattern, text, re.I):
+                prefix = text[max(0, match.start() - 40):match.start()]
+                if not re.search(r"\b(?:do not|don't|never|avoid|without|must not|should not)\s+(?:\w+\s+){0,2}$", prefix, re.I):
+                    return True
+            return False
+        if any(affirmative(pattern) for pattern in patterns):
             warnings.add('The model suggests executing an untrusted artifact. Review this step manually; the application does not execute it.')
+        if affirmative(r'\b(?:delete|remove|wipe|erase)\s+(?:the\s+|this\s+|an?\s+)?(?:\S+\s+){0,3}(?:file|director(?:y|ies)|folder|artifact|\S+\.(?:py|bin|pkl|pt|pth|exe))\b|\brm\s+-|\bRemove-Item\b'):
+            warnings.add('The model suggests deleting data. Review the exact scope and recovery options; scan metadata alone does not justify deletion.')
     return sorted(warnings)

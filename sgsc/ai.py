@@ -14,6 +14,7 @@ from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHand
 
 from .common import canonical, digest, now
 from .ai_quality import OBJECTIVES, ANSWER_SCHEMA, response_schema, source_catalog, parse_structured_answer, render_structured_answer, citation_status, observation_warnings
+from .ai_quality import update_coverage
 
 
 class AIUnavailable(ValueError):
@@ -89,12 +90,14 @@ def evidence(run, artifact_path=None, question=None, objective='security'):
         data['failed_checks'].append({k: redact(t.get(k, ''))[:180] for k in ('path', 'rule', 'severity')}
                                     | {'waived': bool(t.get('waived')), 'source_id': 'F' + str(len(data['failed_checks']) + 1)})
     data['truncated'] = len(artifacts) > 20 or len(failed) > 30
+    update_coverage(data)
     while len(canonical(data)) > 10000:
         data['truncated'] = True
         if data['artifacts']:
             data['artifacts'].pop()
         else:
             data['failed_checks'].pop()
+        update_coverage(data)
     return data
 
 
@@ -137,6 +140,11 @@ def markdown_report(run, records, feedback=None):
             lines += ['Conversation: ' + r['conversation'], '']
         if r.get('regenerated_from'):
             lines += ['Regenerated from: ' + r['regenerated_from'], '']
+        if r.get('reply_to'):
+            lines += ['Follow-up to: ' + r['reply_to'], '']
+        if r.get('evidence', {}).get('coverage'):
+            coverage = r['evidence']['coverage']
+            lines += [f"Evidence coverage: {coverage['artifacts_included']}/{coverage['artifacts_total']} artifacts; {coverage['failed_checks_included']}/{coverage['failed_checks_total']} failed checks in the selected scope.", '']
         if r.get('baseline'):
             lines += ['Comparison baseline: ' + r['baseline'], '']
         if r.get('artifact'):
@@ -168,6 +176,12 @@ SYSTEM += """
 Treat earlier assistant messages as unverified conversation, not scan evidence. Cite source IDs such as [A1], [F1],
 [S0] for the scan summary or [C1] for a comparison. Never invent references. State when the snapshot cannot answer a question.
 File size does not demonstrate obfuscation or maliciousness. A blocked verdict is a gate decision; the scanner did not execute files."""
+SYSTEM += """
+Coverage reports what was supplied, not what the scanner inspected. Omitted artifacts/checks may affect conclusions.
+Rule meanings describe scanner behavior, not artifact contents. Reviewing a script does not by itself clear an executable gate.
+Use rule meanings to interpret the evidence, not as repeated observations. Answer the current question directly.
+Prefer reversible isolation and human policy review. Never propose deleting a directory to address one flagged file.
+A saved answer supplied for follow-up is unverified model text; reassess it against current supplied scan evidence."""
 
 
 class AIService:
@@ -293,7 +307,18 @@ class AIService:
         record = records[0]
         return self.generate(run_id, record.get('question'), record.get('baseline'), record.get('artifact'),
                              record.get('conversation', 'default'), record.get('quality', {}).get('structured', False), response_id,
-                             record.get('objective', 'security'))
+                             record.get('objective', 'security'), reply_to=record.get('reply_to'))
+
+    def followup(self, run_id, response_id, question):
+        records = [r for r in self.history(run_id) if r['id'] == response_id]
+        if not records:
+            raise ValueError('Choose a saved answer from this scan')
+        parent = records[0]
+        if question is None:
+            raise ValueError('Provide a follow-up question')
+        return self.generate(run_id, question, parent.get('baseline'), parent.get('artifact'),
+                             parent.get('conversation', 'default'), parent.get('quality', {}).get('structured', False),
+                             objective=parent.get('objective', 'security'), reply_to=response_id)
 
     def verify_response(self, run_id, response_id):
         records = [r for r in self.history(run_id) if r['id'] == response_id]
@@ -310,7 +335,7 @@ class AIService:
         return {'id': response_id, 'run': run_id, 'status': status, 'audit_valid': chain_valid,
                 'evidence_valid': snapshot_valid, 'response_bound': expected is not None}
 
-    def generate(self, run_id, question=None, baseline_id=None, artifact_path=None, conversation='default', structured=False, regenerated_from=None, objective='security'):
+    def generate(self, run_id, question=None, baseline_id=None, artifact_path=None, conversation='default', structured=False, regenerated_from=None, objective='security', reply_to=None):
         if question is not None and (not isinstance(question, str) or not question.strip() or len(question) > 2000):
             raise ValueError('Chat question must contain 1–2000 characters')
         if not isinstance(structured, bool):
@@ -330,29 +355,54 @@ class AIService:
             run = self.store.run(run_id)
             if not self.store.audit_valid():
                 raise ValueError('Audit integrity failure. Inspect state before AI analysis.')
+            parent = None
+            if reply_to is not None:
+                parents = [r for r in self.history(run_id) if r['id'] == reply_to]
+                if not parents or self.verify_response(run_id, reply_to)['status'] != 'verified':
+                    raise ValueError('Follow-ups require an intact, audit-bound saved answer')
+                parent = parents[0]
+                if self.feedback_history(run_id).get(reply_to, {}).get('rating') == 'incorrect':
+                    raise ValueError('This answer is marked incorrect; generate a new analysis instead')
+                if (question is None or parent.get('baseline') != baseline_id or parent.get('artifact') != artifact_path
+                        or parent.get('objective', 'security') != objective or parent.get('conversation', 'default') != conversation):
+                    raise ValueError('Follow-up scope must match the saved answer')
             context = self.context(run_id, baseline_id, artifact_path, redact(question) if question is not None else None, objective)
             instruction = SYSTEM + '\nAnalysis objective: ' + OBJECTIVES[objective]
             if structured:
                 instruction += '\nReturn only JSON matching this schema. Prefer ONE short observation, ONE recommendation, and ONE limitation. Keep ALL text under 100 words in total. Separate observed scan facts from suggestions.\n' + json.dumps(response_schema(context, enumerate_sources=False))
             messages = [{'role': 'system', 'content': instruction},
                         {'role': 'user', 'content': 'SCAN EVIDENCE (JSON):\n' + json.dumps(context, ensure_ascii=False)}]
+            memory_excluded = 0
             if question is not None:
                 previous_turns = [r for r in self.history(run_id) if r['kind'] == 'chat'
                                   and r.get('baseline') == baseline_id and r.get('artifact') == artifact_path
                                   and r.get('conversation', 'default') == conversation and r.get('objective', 'security') == objective]
                 if regenerated_from:
                     previous_turns = previous_turns[:next((i for i, row in enumerate(previous_turns) if row['id'] == regenerated_from), 0)]
+                if parent:
+                    previous_turns = previous_turns[:next((i for i, row in enumerate(previous_turns) if row['id'] == reply_to), 0)]
                 ratings = self.feedback_history(run_id)
-                previous_turns = [row for row in previous_turns if ratings.get(row['id'], {}).get('rating') != 'incorrect']
+                eligible = [row for row in previous_turns if ratings.get(row['id'], {}).get('rating') != 'incorrect'
+                            and not row.get('quality', {}).get('warnings')]
+                memory_excluded = len(previous_turns) - len(eligible)
+                previous_turns = eligible
                 for previous in previous_turns[-4:]:
                     messages.extend([{'role': 'user', 'content': previous['question'][:1000]},
                                      {'role': 'assistant', 'content': previous['answer'][:1800]}])
+            if parent:
+                # Ranking can assign the same source ID to a different artifact in a new prompt.
+                # Keep a bounded historical map so a follow-up can distinguish the old citations.
+                historical = {ref: {key: value for key, value in source.items() if key in {'path', 'rule', 'bytes', 'format', 'verdict'}}
+                              for ref, source in list(parent.get('references', {}).items())[:8]}
+                messages.extend([{'role': 'user', 'content': 'Review this saved model answer as unverified text. Its ID is ' + reply_to +
+                                  '. Historical references below belong only to that answer; current scan evidence IDs may differ. Cite only current scan evidence.'},
+                                 {'role': 'assistant', 'content': redact(parent['answer'][:1800]) + '\nHistorical reference map: ' + json.dumps(historical, ensure_ascii=False)}])
             prompt = redact(question.strip()) if question is not None else 'Analyze this scan. Explain the recorded verdict, material risks, prioritized next steps, and evidence limitations.'
             if baseline_id is not None and question is None:
                 prompt = 'Compare the current scan with its baseline using the comparison evidence. Explain changed artifacts, new and resolved blockers, and recommended next steps. Different roots may represent unrelated inventories.'
             messages.append({'role': 'user', 'content': prompt})
             # Keep source evidence and the current question ahead of older conversation.
-            while len(canonical(messages)) > 16000 and len(messages) > 3:
+            while len(canonical(messages)) > 16000 and len(messages) > (5 if parent else 3):
                 del messages[2:4]
             while len(canonical(messages)) > 16000:
                 candidates = [context.get('artifacts', []), context.get('failed_checks', [])]
@@ -363,6 +413,7 @@ class AIService:
                     raise ValueError('Question and fixed instructions exceed the AI context limit')
                 target.pop()
                 context['truncated'] = True
+                update_coverage(context)
                 messages[1]['content'] = 'SCAN EVIDENCE (JSON):\n' + json.dumps(context, ensure_ascii=False)
             seed = secrets.randbelow(2147483647)
             started = time.monotonic()
@@ -401,7 +452,9 @@ class AIService:
                     raise AIUnavailable('The model returned invalid structured content or unknown evidence references. Try a shorter question or narrative mode; no response was saved.') from exc
             usage = result.get('usage', {}) if isinstance(result.get('usage', {}), dict) else {}
             quality = citation_status(answer, context, structured)
-            quality['warnings'] = observation_warnings(insights, context) if insights else []
+            review_value = insights or {'observations': [{'text': answer, 'sources': quality['cited_sources']}],
+                                        'recommendations': [{'text': answer}], 'limitations': []}
+            quality['warnings'] = observation_warnings(review_value, context)
             def token_count(value):
                 return value if type(value) is int and value >= 0 else None
             record = {'id': str(uuid.uuid4()), 'run': run_id, 'created': now(), 'kind': 'chat' if question is not None else 'analysis',
@@ -411,9 +464,11 @@ class AIService:
                       'baseline': baseline_id, 'artifact': artifact_path, 'evidence': context,
                       'conversation': conversation, 'insights': insights,
                       'objective': objective,
+                      'reply_to': reply_to,
+                      'memory_excluded': memory_excluded,
                       'regenerated_from': regenerated_from, 'quality': quality,
                       'references': {ref: source_catalog(context)[ref] for ref in citation_status(answer, context)['cited_sources']},
-                      'prompt_digest': digest(messages), 'history_turns': (len(messages) - 3) // 2,
+                      'prompt_digest': digest(messages), 'history_turns': (len(messages) - 3) // 2 - int(parent is not None),
                       'performance': {'seconds': round(time.monotonic() - started, 3),
                                       'input_tokens': token_count(result.get('prompt_eval_count', usage.get('prompt_tokens'))),
                                       'output_tokens': token_count(result.get('eval_count', usage.get('completion_tokens')))},

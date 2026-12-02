@@ -245,3 +245,13 @@ pre { max-height: 450px; background: #f7f7f7; border: 1px solid #e2e2e2; border-
 .ai-quality-warning p { margin: 6px 0 0; }
 .ai-feedback-form { display: grid; gap: 12px; margin: 14px 0; }
 .ai-feedback-form textarea, .ai-feedback-form select { width: 100%; }
+.ai-coverage { border-left: 2px solid currentColor; padding-left: 12px; font-size: .88rem; }
+.ai-followup { margin: 14px 0; }
+.ai-followup form { display: grid; gap: 10px; padding: 12px 0; }
+.ai-followup button { justify-self: start; }
+.finding-overdue { font-weight: 600; border-left: 2px solid currentColor; padding-left: 8px; }
+.finding-deadlines { margin: 14px 0; align-items: end; }
+.finding-history { margin-top: 12px; min-width: 240px; }
+.finding-history-entry { border-top: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; }
+.comparison-filters { margin: 18px 0; align-items: end; }
+#comparison-moves { margin-bottom: 20px; overflow-wrap: anywhere; }

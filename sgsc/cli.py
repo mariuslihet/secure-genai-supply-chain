@@ -63,6 +63,14 @@ def parser():
     sub = subs.add_parser("diff")
     sub.add_argument("left")
     sub.add_argument("right")
+    sub = subs.add_parser('compare', help='Compare two saved scans and export a filtered report')
+    sub.add_argument('baseline')
+    sub.add_argument('current')
+    sub.add_argument('--kind', choices=('all', 'added', 'missing', 'modified', 'metadata'), default='all')
+    sub.add_argument('--search', default='')
+    exports = sub.add_mutually_exclusive_group()
+    exports.add_argument('--csv')
+    exports.add_argument('--markdown')
     sub = subs.add_parser("install-hooks")
     sub.add_argument("repo")
     sub.add_argument("--manifest", required=True)
@@ -104,6 +112,10 @@ def parser():
     sub = subs.add_parser('ai-regenerate', help='Generate a fresh answer for an intact saved AI response')
     sub.add_argument('id')
     sub.add_argument('response')
+    sub = subs.add_parser('ai-followup', help='Ask a fresh question about an intact saved answer, preserving its scope')
+    sub.add_argument('id')
+    sub.add_argument('response')
+    sub.add_argument('question')
     subs.add_parser("ai-status")
     subs.add_parser('ai-warmup')
     sub = subs.add_parser('ai-feedback')
@@ -130,12 +142,21 @@ def parser():
     sub.add_argument('--review', choices=('all', 'open', 'in_progress', 'reviewed'), default='all')
     sub.add_argument('--search', default='')
     sub.add_argument('--csv')
+    sub.add_argument('--owner', help='Exact owner name, case-insensitive')
+    sub.add_argument('--assignment', choices=('all', 'assigned', 'unassigned'), default='all')
+    sub.add_argument('--due', choices=('all', 'overdue', 'scheduled', 'none', 'completed'), default='all')
+    sub = subs.add_parser('finding-history', help='Inspect paginated audit history for an exact finding')
+    sub.add_argument('id')
+    sub.add_argument('finding')
+    sub.add_argument('--limit', type=int, default=25)
+    sub.add_argument('--offset', type=int, default=0)
     sub = subs.add_parser('review-findings', help='Record audited review status for 1–50 exact findings')
     sub.add_argument('id')
     sub.add_argument('--finding', action='append', required=True)
     sub.add_argument('--status', choices=('open', 'in_progress', 'reviewed'), required=True)
     sub.add_argument('--owner')
     sub.add_argument('--note')
+    sub.add_argument('--due', help='YYYY-MM-DD deadline; empty string clears it, omission preserves it')
     return command
 
 
@@ -165,19 +186,21 @@ def execute(args):
     store = Store(args.state)
     engine = Engine(store)
     name = args.command
-    if name in {'findings', 'review-findings'}:
+    if name in {'findings', 'review-findings', 'finding-history'}:
         from .findings import FindingService, findings_csv
         service = FindingService(store)
         if name == 'review-findings':
-            return service.update(args.id, args.finding, args.status, args.owner, args.note), 0
-        result = service.queue(args.id, args.baseline, args.finding_state, args.review, args.search)
+            return service.update(args.id, args.finding, args.status, args.owner, args.note, args.due), 0
+        if name == 'finding-history':
+            return service.history(args.id, args.finding, args.limit, args.offset), 0
+        result = service.queue(args.id, args.baseline, args.finding_state, args.review, args.search, args.owner, args.assignment, args.due)
         if args.csv:
             destination = Path(args.csv)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(findings_csv(result))
             return {'output': str(destination), 'summary': result['summary']}, 0
         return result, 0
-    if name in {"analyze", "chat", "ai-status", 'ai-evidence', 'ai-report', 'ai-verify', 'ai-regenerate', 'ai-warmup', 'ai-feedback'}:
+    if name in {"analyze", "chat", "ai-status", 'ai-evidence', 'ai-report', 'ai-verify', 'ai-regenerate', 'ai-followup', 'ai-warmup', 'ai-feedback'}:
         from .ai import AIService
         service = AIService(store)
         if name == "ai-status":
@@ -191,6 +214,8 @@ def execute(args):
             return service.context(args.id, args.baseline, args.artifact, args.question, args.objective), 0
         if name == 'ai-regenerate':
             return service.regenerate(args.id, args.response), 0
+        if name == 'ai-followup':
+            return service.followup(args.id, args.response, args.question), 0
         if name == 'ai-verify':
             result = service.verify_response(args.id, args.response)
             return result, 0 if result['status'] == 'verified' else 1
@@ -287,6 +312,15 @@ def execute(args):
         return {"valid": store.audit_valid()}, 0
     if name == "diff":
         return byte_diff(args.left, args.right), 0
+    if name == 'compare':
+        from .comparison import compare_runs, comparison_csv, comparison_markdown
+        result = compare_runs(store, args.baseline, args.current, args.kind, args.search)
+        if args.csv or args.markdown:
+            destination = Path(args.csv or args.markdown)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(comparison_csv(result) if args.csv else comparison_markdown(result))
+            return {'output': str(destination), 'filtered_count': result['filtered_count']}, 0
+        return result, 0
     if name == "install-hooks":
         return install_hooks(args, store), 0
     if name == "serve":

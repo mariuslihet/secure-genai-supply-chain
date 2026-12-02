@@ -8,12 +8,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .common import canonical, now, timestamp
-from .engine import Engine, differences
+from .engine import Engine
 from .test_runner import TestRunner, TestRunBusy
 from .health import health_check
 from .reports import scan_sarif, scan_junit, test_junit
 from .ai import AIService, AIUnavailable, AIBusy, markdown_report
 from .findings import FindingService, findings_csv
+from .comparison import compare_runs, comparison_csv, comparison_markdown
 
 
 def inventory_csv(run):
@@ -40,25 +41,6 @@ def metrics(store):
             "latencies": [{"id": r["id"], "seconds": r["duration"]} for r in reversed(runs)],
             "formats": dict(formats), "risks": dict(risks),
             "trend": [{"time": r["time"], "status": r["status"], "id": r["id"]} for r in reversed(runs)]}
-
-
-def compare_runs(store, baseline_id, current_id):
-    baseline, current = store.run(baseline_id), store.run(current_id)
-    changes = differences(baseline["manifest"], current["manifest"])
-    before = {a["path"]: a for a in baseline["artifacts"]}
-    after = {a["path"]: a for a in current["artifacts"]}
-    for change in changes:
-        path = change["path"]
-        change["expected_size"] = before.get(path, {}).get("size")
-        change["actual_size"] = after.get(path, {}).get("size")
-        if change["kind"] == "modified":
-            comparable = before[path].get("chunk_size") == after[path].get("chunk_size")
-            change["chunk_maps_comparable"] = comparable
-            if not comparable:
-                change.pop("chunks", None)
-    return {"baseline": baseline_id, "current": current_id, "changes": changes,
-            "summary": dict(Counter(change["kind"] for change in changes)),
-            "same_root": baseline["root"] == current["root"]}
 
 
 def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None, test_runner=None, ai_service=None):
@@ -109,14 +91,20 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                     return self.respond(200, ai.status())
                 if path in {'/api/findings', '/api/findings.csv'}:
                     query = parse_qs(url.query, keep_blank_values=True)
-                    if 'run' not in query or set(query) - {'run', 'baseline', 'state', 'review', 'q'} or any(len(v) != 1 for v in query.values()):
+                    if 'run' not in query or set(query) - {'run', 'baseline', 'state', 'review', 'q', 'owner', 'assignment', 'due'} or any(len(v) != 1 for v in query.values()):
                         raise ValueError('Choose one scan and valid finding filters')
                     queue = findings.queue(query['run'][0], query.get('baseline', [None])[0], query.get('state', ['all'])[0],
-                                           query.get('review', ['all'])[0], query.get('q', [''])[0])
+                                           query.get('review', ['all'])[0], query.get('q', [''])[0], query.get('owner', [None])[0],
+                                           query.get('assignment', ['all'])[0], query.get('due', ['all'])[0])
                     if path.endswith('.csv'):
                         from uuid import UUID
                         return self.respond(200, findings_csv(queue), 'text/csv', f"findings-{UUID(queue['run'])}.csv")
                     return self.respond(200, queue)
+                if path == '/api/findings/history':
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if not {'run', 'finding'}.issubset(query) or set(query) - {'run', 'finding', 'limit', 'offset'} or any(len(v) != 1 for v in query.values()):
+                        raise ValueError('Choose one scan, finding, and history page')
+                    return self.respond(200, findings.history(query['run'][0], query['finding'][0], int(query.get('limit', ['25'])[0]), int(query.get('offset', ['0'])[0])))
                 if path == '/api/ai/verify':
                     query = parse_qs(url.query, keep_blank_values=True)
                     if set(query) != {'run', 'response'} or any(len(v) != 1 for v in query.values()):
@@ -177,11 +165,17 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                                 payload['ai_feedback'] = feedback
                         return self.respond(200, payload, filename=f"{parts[3]}-{run_id}.json")
                     return self.respond(404, {"error": "Unknown run resource"})
-                if path == "/api/compare":
-                    query = parse_qs(url.query)
-                    if set(query) != {"baseline", "current"} or any(len(values) != 1 for values in query.values()):
+                if path in {'/api/compare', '/api/compare.csv', '/api/compare.md'}:
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if not {'baseline', 'current'}.issubset(query) or set(query) - {'baseline', 'current', 'kind', 'q'} or any(len(values) != 1 for values in query.values()):
                         raise ValueError("Choose one baseline run and one current run")
-                    return self.respond(200, compare_runs(store, query["baseline"][0], query["current"][0]))
+                    result = compare_runs(store, query['baseline'][0], query['current'][0], query.get('kind', ['all'])[0], query.get('q', [''])[0])
+                    if path != '/api/compare':
+                        from uuid import UUID
+                        filename = f"comparison-{UUID(result['baseline'])}-{UUID(result['current'])}"
+                        return self.respond(200, comparison_csv(result) if path.endswith('.csv') else comparison_markdown(result),
+                                            'text/csv' if path.endswith('.csv') else 'text/markdown', filename + ('.csv' if path.endswith('.csv') else '.md'))
+                    return self.respond(200, result)
                 if path == "/api/metrics":
                     return self.respond(200, metrics(store))
                 if path == "/api/lineage":
@@ -235,10 +229,14 @@ def make_server(store, root, port=8765, policy=None, baseline=None, bundle=None,
                     if not isinstance(body, dict) or set(body) != {'run', 'response'} or not all(isinstance(body[key], str) for key in body):
                         raise ValueError('Choose a saved scan and AI response to regenerate')
                     return self.respond(200, ai.regenerate(body['run'], body['response']))
+                if self.path == '/api/ai/followup':
+                    if not isinstance(body, dict) or set(body) != {'run', 'response', 'question'} or not all(isinstance(value, str) for value in body.values()):
+                        raise ValueError('Choose a saved scan, response, and follow-up question')
+                    return self.respond(200, ai.followup(body['run'], body['response'], body['question']))
                 if self.path == '/api/findings/review':
-                    if not isinstance(body, dict) or not {'run', 'findings', 'status'}.issubset(body) or set(body) - {'run', 'findings', 'status', 'owner', 'note'}:
+                    if not isinstance(body, dict) or not {'run', 'findings', 'status'}.issubset(body) or set(body) - {'run', 'findings', 'status', 'owner', 'note', 'due'} or not isinstance(body['run'], str):
                         raise ValueError('Provide a scan, finding fingerprints, status, and optional owner/note')
-                    return self.respond(200, findings.update(body['run'], body['findings'], body['status'], body.get('owner'), body.get('note')))
+                    return self.respond(200, findings.update(body['run'], body['findings'], body['status'], body.get('owner'), body.get('note'), body.get('due')))
                 if self.path in {"/api/ai/analyze", "/api/ai/chat"}:
                     required = {"run", "question"} if self.path.endswith('/chat') else {"run"}
                     allowed = required | {'baseline', 'artifact', 'conversation', 'structured', 'objective'}

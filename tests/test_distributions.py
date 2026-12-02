@@ -22,7 +22,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 
 def wheel_payloads():
     info = 'secure_genai_supply_chain-0.1.0.dist-info'
-    paths = ['sgsc/cli.py', 'sgsc/engine.py', 'sgsc/reports.py', 'sgsc/health.py', 'sgsc/ai.py', 'sgsc/ai_quality.py', 'sgsc/findings.py', 'sgsc/static/index.html',
+    paths = ['sgsc/cli.py', 'sgsc/engine.py', 'sgsc/reports.py', 'sgsc/health.py', 'sgsc/ai.py', 'sgsc/ai_quality.py', 'sgsc/findings.py', 'sgsc/comparison.py', 'sgsc/static/index.html',
              'sgsc/static/app.js', 'sgsc/static/style.css', 'sgsc/static/dashboard-model.mjs', 'sgsc/_hook_entry.py']
     payloads = {name: uuid.uuid4().bytes for name in paths}
     payloads[info + '/METADATA'] = b'Name: secure-genai-supply-chain\nVersion: 0.1.0\n'
@@ -132,6 +132,10 @@ def test_workflow_contracts_release_gates_and_minimal_permissions():
     assert set(ci['jobs']['python']['strategy']['matrix']['os']) == {'ubuntu-latest', 'windows-latest', 'macos-latest'}
     assert ci['jobs']['package']['needs'] == ['python', 'dashboard']
     assert '--cov-fail-under=' in ci['jobs']['python']['steps'][5]['run']
+    reliability_steps = workflows['security']['jobs']['security-regressions']['steps']
+    reliability_command = next(step['run'] for step in reliability_steps if step.get('name') == 'Signing and model transport adversarial contracts')
+    assert 'tests/test_signing_failures.py' in reliability_command and 'tests/test_ai_transport.py' in reliability_command
+    assert '--junitxml=reports/reliability.xml' in reliability_command
     release = workflows['release']
     assert release['on']['workflow_dispatch']['inputs']['publish']['default'] == 'false'
     assert release['jobs']['checks']['uses'] == './.github/workflows/ci.yml'

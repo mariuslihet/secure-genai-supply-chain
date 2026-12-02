@@ -29,6 +29,8 @@ let selectionVersion = 0;
 let refreshVersion = 0;
 let auditVersion = 0;
 let comparisonVersion = 0;
+let comparisonPair = null;
+let comparisonSearchTimer = null;
 let artifactTrigger = null;
 const initialRoute = readRoute(location.hash, Object.keys(pages));
 let currentPage = initialRoute.page;
@@ -621,6 +623,9 @@ function fillFindingBaseline() {
 }
 function findingQuery() {
   const query = {run: selected.id, state: $('finding-state').value, review: $('finding-review').value, q: $('finding-search').value};
+  query.assignment = $('finding-assignment').value;
+  query.due = $('finding-deadline-filter').value;
+  if ($('finding-filter-owner').value.trim()) query.owner = $('finding-filter-owner').value.trim();
   if ($('finding-baseline').value) query.baseline = $('finding-baseline').value;
   return new URLSearchParams(query);
 }
@@ -634,6 +639,7 @@ async function loadFindingQueue() {
   $('finding-rows').replaceChildren();
   $('finding-summary').textContent = 'Showing ' + queue.findings.length + ' of ' + queue.summary.total +
     ' findings · ' + (queue.summary.states.blocking || 0) + ' blocking · ' + (queue.summary.reviews.reviewed || 0) + ' reviewed' +
+    ' · ' + (queue.summary.deadlines.overdue || 0) + ' overdue · ' + queue.summary.unassigned + ' unassigned' +
     (queue.baseline ? ' · ' + (queue.summary.changes.new || 0) + ' new · ' + (queue.summary.changes.changed || 0) + ' changed · ' + queue.summary.resolved + ' resolved' : '') +
     (queue.baseline && (queue.same_policy === false || queue.baseline_stage !== queue.stage) ? ' · Policies or stages differ; absent checks may reflect different rules.' : '') +
     (queue.same_root === false ? ' · Baseline and current scan have different roots.' : '');
@@ -647,6 +653,7 @@ async function loadFindingQueue() {
     identity.append(node('strong', finding.path), node('p', finding.rule, 'help'));
     const review = node('div');
     review.append(node('strong', finding.review.status.replace('_', ' ')), node('p', finding.review.owner || 'Unassigned', 'help'));
+    if (finding.review.due) review.append(node('p', 'Due ' + finding.review.due + ' UTC · ' + finding.deadline_state, finding.deadline_state === 'overdue' ? 'finding-overdue' : 'help'));
     if (finding.review.note) review.append(node('p', finding.review.note, 'help'));
     const details = node('details');
     details.append(node('summary', 'Inspect finding'), node('p', finding.reason));
@@ -663,6 +670,48 @@ async function loadFindingQueue() {
       $('ai-question').focus();
     });
     details.append(ask);
+    const historyPanel = node('details', undefined, 'finding-history');
+    historyPanel.append(node('summary', 'Review history'));
+    const historyContent = node('div');
+    const historyControls = node('div', undefined, 'ai-actions');
+    const historyPrevious = node('button', 'Previous reviews', 'text-button');
+    const historyNext = node('button', 'Older reviews', 'text-button');
+    historyPrevious.type = historyNext.type = 'button';
+    historyControls.append(historyPrevious, historyNext);
+    historyPanel.append(historyContent, historyControls);
+    let historyOffset = 0;
+    let historyLoaded = false;
+    let historyLoading = false;
+    async function loadHistory(offset = 0) {
+      if (historyLoading) return;
+      historyLoading = true;
+      historyPrevious.disabled = historyNext.disabled = true;
+      historyContent.replaceChildren(node('p', 'Loading verified review history…', 'help'));
+      try {
+        const history = await api('/api/findings/history?' + new URLSearchParams({run: sourceId, finding: finding.fingerprint, limit: 10, offset}));
+        historyOffset = offset;
+        historyContent.replaceChildren(node('p', history.total ? (offset + 1) + '–' + (offset + history.events.length) + ' of ' + history.total + ' reviews · audit verified' : 'No review updates recorded for this finding.', 'help'));
+        for (const event of history.events) {
+          const entry = node('div', undefined, 'finding-history-entry');
+          const metadata = node('p', undefined, 'help');
+          metadata.append(time(event.time), document.createTextNode(' · Due: ' + (event.review.due || 'None') + ' · Run ' + event.review.source_run));
+          entry.append(node('strong', event.review.status.replace('_', ' ') + ' · ' + (event.review.owner || 'Unassigned')),
+            metadata);
+          if (event.review.note) entry.append(node('p', event.review.note));
+          historyContent.append(entry);
+        }
+        historyPrevious.disabled = offset === 0;
+        historyNext.disabled = offset + history.events.length >= history.total;
+        historyLoaded = true;
+      } catch (error) {
+        historyContent.replaceChildren(node('p', error.message));
+        historyLoaded = false;
+      } finally { historyLoading = false; }
+    }
+    historyPrevious.addEventListener('click', () => loadHistory(Math.max(0, historyOffset - 10)));
+    historyNext.addEventListener('click', () => loadHistory(historyOffset + 10));
+    historyPanel.addEventListener('toggle', () => { if (historyPanel.open && !historyLoaded) loadHistory(); });
+    details.append(historyPanel);
     for (const value of [checkbox, 'P' + finding.priority, identity, finding.state, finding.change || '—', review, details]) cell(row, value);
     $('finding-rows').append(row);
   }
@@ -682,12 +731,17 @@ async function loadFindingQueue() {
   $('finding-resolved-title').textContent = queue.resolved.length + ' findings absent from the current scan';
   $('finding-resolved-panel').hidden = !queue.resolved.length;
 }
-for (const id of ['finding-baseline', 'finding-state', 'finding-review']) $(id).addEventListener('change', () => loadFindingQueue().catch(handleError));
-$('finding-search').addEventListener('input', () => {
+for (const id of ['finding-baseline', 'finding-state', 'finding-review', 'finding-assignment', 'finding-deadline-filter']) $(id).addEventListener('change', () => loadFindingQueue().catch(handleError));
+for (const id of ['finding-search', 'finding-filter-owner']) $(id).addEventListener('input', () => {
   ++findingVersion;
   clearTimeout(findingSearchTimer);
   findingSearchTimer = setTimeout(() => loadFindingQueue().catch(handleError), 200);
 });
+$('finding-due-action').addEventListener('change', () => {
+  $('finding-due').disabled = $('finding-due-action').value !== 'set';
+  $('finding-due').required = !$('finding-due').disabled;
+});
+$('finding-clear-owner').addEventListener('change', () => { $('finding-owner').disabled = $('finding-clear-owner').checked; });
 $('finding-select-all').addEventListener('click', () => {
   const boxes = [...$('finding-rows').querySelectorAll('input[type="checkbox"]')];
   const select = boxes.some(box => !box.checked);
@@ -701,7 +755,8 @@ $('finding-review-form').addEventListener('submit', async event => {
   $('finding-apply').disabled = true;
   try {
     await api('/api/findings/review', {run: selected.id, findings: fingerprints, status: $('finding-new-status').value,
-      owner: $('finding-owner').value.trim() || undefined, note: $('finding-note').value.trim() || undefined});
+      owner: $('finding-clear-owner').checked ? '' : $('finding-owner').value.trim() || undefined, note: $('finding-note').value.trim() || undefined,
+      due: $('finding-due-action').value === 'clear' ? '' : $('finding-due-action').value === 'set' ? $('finding-due').value : undefined});
     await loadFindingQueue();
     notify('Review work saved. The recorded security verdict is unchanged.');
   } catch (error) { handleError(error); }
@@ -782,6 +837,12 @@ async function loadAI(runId) {
       article.append(warning);
     }
     if (record.question) article.append(node('p', record.question, 'ai-question'));
+    if (record.reply_to) article.append(node('p', 'Follow-up to saved answer ' + record.reply_to.slice(0, 8), 'help'));
+    const coverage = record.evidence?.coverage;
+    if (coverage) article.append(node('p', 'Model evidence: ' + coverage.artifacts_included + '/' + coverage.artifacts_total +
+      ' artifacts · ' + coverage.failed_checks_included + '/' + coverage.failed_checks_total + ' failed checks in this scope.' +
+      (coverage.artifacts_omitted || coverage.failed_checks_omitted ? ' Some evidence was omitted to fit the context limit.' : ''), 'ai-coverage'));
+    if (record.memory_excluded) article.append(node('p', record.memory_excluded + ' prior answers excluded from memory because of review warnings or incorrect feedback.', 'help'));
     if (record.insights) {
       for (const [section, title] of [['observations', 'Observations'], ['recommendations', 'Recommendations']]) {
         article.append(node('h4', section === 'recommendations' && record.objective === 'remediation' ? 'Remediation steps' : title));
@@ -818,6 +879,27 @@ async function loadAI(runId) {
     regenerate.addEventListener('click', () => generateAI(record.kind === 'chat', record.id));
     actions.append(copy, regenerate);
     article.append(actions);
+    const followup = node('details', undefined, 'ai-followup');
+    followup.append(node('summary', 'Ask about this answer'));
+    const followupForm = node('form');
+    const followupLabel = node('label', 'Follow-up question');
+    const followupQuestion = node('textarea');
+    followupQuestion.id = 'followup-' + record.id;
+    followupLabel.htmlFor = followupQuestion.id;
+    followupQuestion.maxLength = 2000;
+    followupQuestion.rows = 2;
+    followupQuestion.required = true;
+    const followupSend = node('button', 'Ask follow-up', 'secondary ai-regenerate');
+    followupSend.type = 'submit';
+    followupSend.disabled = aiBusy || status.busy || !status.ready || feedback[record.id]?.rating === 'incorrect';
+    followupForm.append(followupLabel, followupQuestion, followupSend,
+      node('p', feedback[record.id]?.rating === 'incorrect' ? 'This answer is marked incorrect. Generate a new analysis to continue.' : 'Uses this saved answer and its scan scope. The model reassesses its claims against scan evidence.', 'help'));
+    followupForm.addEventListener('submit', event => {
+      event.preventDefault();
+      generateAI(true, null, record.id, followupQuestion.value.trim());
+    });
+    followup.append(followupForm);
+    article.append(followup);
     const verify = node('button', 'Verify saved response', 'secondary');
     verify.type = 'button';
     verify.addEventListener('click', async () => {
@@ -870,10 +952,10 @@ async function loadAI(runId) {
   if (!$('ai-analyses').children.length) $('ai-analyses').append(node('p', 'No generated analysis for the selected scope and objective yet.', 'help'));
 }
 
-async function generateAI(chat, regenerationId = null) {
+async function generateAI(chat, regenerationId = null, replyTo = null, followupQuestion = null) {
   if (!selected || aiBusy) return notify('Select a scan and wait for any active answer.', true);
   const runId = selected.id;
-  const question = $('ai-question').value.trim();
+  const question = followupQuestion ?? $('ai-question').value.trim();
   const conversation = currentConversation();
   const scope = aiScope();
   if (chat && !question && !regenerationId) return;
@@ -883,10 +965,11 @@ async function generateAI(chat, regenerationId = null) {
   document.querySelectorAll('.ai-regenerate').forEach(button => { button.disabled = true; });
   $('ai-progress').textContent = 'The local model is reading scan evidence and generating an answer…';
   try {
-    await api(regenerationId ? '/api/ai/regenerate' : chat ? '/api/ai/chat' : '/api/ai/analyze', regenerationId
+    await api(replyTo ? '/api/ai/followup' : regenerationId ? '/api/ai/regenerate' : chat ? '/api/ai/chat' : '/api/ai/analyze', replyTo
+      ? {run: runId, response: replyTo, question} : regenerationId
       ? {run: runId, response: regenerationId}
       : {...(chat ? {run: runId, question} : {run: runId}), ...scope, conversation, structured: $('ai-structured').checked});
-    if (selected?.id === runId && chat && !regenerationId && conversation === currentConversation()
+    if (selected?.id === runId && chat && !regenerationId && !replyTo && conversation === currentConversation()
         && JSON.stringify(scope) === JSON.stringify(aiScope()) && $('ai-question').value.trim() === question) $('ai-question').value = '';
     notify('AI response saved for scan ' + runId.slice(0, 8) + '.');
   } catch (error) { handleError(error); }
@@ -1039,30 +1122,93 @@ $('verify-audit').addEventListener('click', async () => {
 });
 $('audit-prev').addEventListener('click', () => loadAudit(Math.max(0, auditOffset - 25)).catch(handleError));
 $('audit-next').addEventListener('click', () => loadAudit(auditOffset + 25).catch(handleError));
-$('compare-form').addEventListener('submit', async event => {
-  event.preventDefault();
+function disableComparisonExports() {
+  for (const id of ['comparison-csv', 'comparison-markdown']) {
+    $(id).removeAttribute('href');
+    $(id).setAttribute('aria-disabled', 'true');
+  }
+  $('comparison-ai').disabled = true;
+}
+async function loadComparison() {
   const version = ++comparisonVersion;
   $('compare-button').disabled = true;
+  disableComparisonExports();
+  $('comparison-summary').textContent = 'Loading comparison…';
   try {
     const baseline = $('compare-baseline').value;
     const current = $('compare-current').value;
-    const data = await api('/api/compare?baseline=' + encodeURIComponent(baseline) + '&current=' + encodeURIComponent(current));
+    const query = new URLSearchParams({baseline, current, kind: $('comparison-kind').value, q: $('comparison-search').value});
+    const data = await api('/api/compare?' + query);
     if (version !== comparisonVersion) return;
-    $('comparison-summary').textContent = countLabel(data.changes.length, 'change');
-    $('comparison-context').textContent = data.same_root ? 'Both runs scanned the same artifact directory.' : 'These runs scanned different directories. Paths are compared relative to each root.';
-    renderChanges($('comparison-changes'), data.changes, 'The recorded inventories have identical content and metadata.');
+    comparisonPair = {baseline, current};
+    $('comparison-kind').disabled = $('comparison-search').disabled = false;
+    $('comparison-summary').textContent = 'Showing ' + data.filtered_count + ' of ' + data.total_changes + ' change records';
+    $('comparison-context').textContent = (data.same_root ? 'Both runs scanned the same artifact directory. ' : '') + data.warnings.join(' ');
+    const inventory = data.inventory;
+    $('comparison-inventory').textContent = inventory.baseline_artifacts + ' → ' + inventory.current_artifacts + ' artifacts · ' +
+      formatBytes(inventory.baseline_bytes) + ' → ' + formatBytes(inventory.current_bytes) + ' · ' +
+      (inventory.byte_delta < 0 ? '−' : '+') + formatBytes(Math.abs(inventory.byte_delta)) + ' · ' +
+      countLabel(inventory.changed_paths, 'changed path') + ' · ' + countLabel(inventory.unchanged_paths, 'unchanged path');
+    $('comparison-findings').textContent = 'Recorded findings: ' + (data.finding_summary.new || 0) + ' new · ' +
+      (data.finding_summary.changed || 0) + ' changed · ' + (data.finding_summary.persistent || 0) + ' persistent · ' +
+      data.finding_summary.absent + ' absent. Absence does not prove remediation. Totals cover the whole comparison.';
+    $('comparison-move-list').replaceChildren();
+    for (const move of data.relocations) $('comparison-move-list').append(node('li', move.from + ' → ' + move.to +
+      (move.metadata_changed ? ' · metadata differs' : '') + ' · SHA-256 ' + move.sha256));
+    $('comparison-moves').hidden = !data.relocations.length;
+    for (const [id, suffix] of [['comparison-csv', '.csv'], ['comparison-markdown', '.md']]) {
+      $(id).href = '/api/compare' + suffix + '?' + query;
+      $(id).setAttribute('download', '');
+      $(id).removeAttribute('aria-disabled');
+    }
+    $('comparison-ai').disabled = baseline === current;
+    renderChanges($('comparison-changes'), data.changes, data.total_changes ? 'No changes match these filters.' : 'The recorded inventories have identical content and metadata.');
   } catch (error) {
-    handleError(error);
+    if (version === comparisonVersion) {
+      comparisonPair = null;
+      $('comparison-summary').textContent = 'Comparison unavailable';
+      $('comparison-changes').replaceChildren(node('p', error.message, 'empty'));
+      handleError(error);
+    }
   } finally {
     if (version === comparisonVersion) $('compare-button').disabled = !runs.length;
   }
+}
+$('compare-form').addEventListener('submit', event => { event.preventDefault(); loadComparison(); });
+$('comparison-kind').addEventListener('change', () => { if (comparisonPair) loadComparison(); });
+$('comparison-search').addEventListener('input', () => {
+  ++comparisonVersion;
+  disableComparisonExports();
+  clearTimeout(comparisonSearchTimer);
+  comparisonSearchTimer = setTimeout(() => { if (comparisonPair) loadComparison(); }, 200);
+});
+$('comparison-ai').addEventListener('click', async () => {
+  const pair = comparisonPair;
+  if (!pair || pair.baseline === pair.current) return;
+  try {
+    if (!await selectRun(pair.current) || selected?.id !== pair.current || pair !== comparisonPair) return;
+    $('ai-baseline').value = pair.baseline;
+    $('ai-artifact').value = '';
+    $('ai-objective').value = 'security';
+    $('ai-structured').disabled = false;
+    $('ai-question').value = 'Compare this scan with its selected baseline. Explain the recorded changes, new and absent blockers, and evidence limits. Distinguish an absent finding from verified remediation.';
+    view('ai');
+    $('ai-question').focus();
+  } catch (error) { handleError(error); }
 });
 for (const id of ['compare-baseline', 'compare-current']) {
   $(id).addEventListener('change', () => {
     comparisonVersion += 1;
+    comparisonPair = null;
+    clearTimeout(comparisonSearchTimer);
+    disableComparisonExports();
+    $('comparison-kind').disabled = $('comparison-search').disabled = true;
     $('compare-button').disabled = !runs.length;
     $('comparison-summary').textContent = '';
     $('comparison-context').textContent = '';
+    $('comparison-inventory').textContent = '';
+    $('comparison-findings').textContent = '';
+    $('comparison-moves').hidden = true;
     $('comparison-changes').replaceChildren(node('p', 'Run the comparison to inspect these selections.', 'empty'));
   });
 }

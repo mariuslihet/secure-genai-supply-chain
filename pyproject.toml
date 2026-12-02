@@ -26,6 +26,7 @@ include = ["sgsc*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+addopts = "--strict-config --strict-markers --durations=10"
 
 [tool.coverage.run]
 source = ["sgsc"]
